@@ -1,5 +1,6 @@
 from collections import defaultdict
 from dataclasses import replace
+from datetime import timedelta
 
 from compare.money import (
     format_money,
@@ -12,13 +13,21 @@ from compare.money import (
     track_bill_total,
     vas_keys,
 )
-from compare.normalize import bill_compare_key, format_date, is_service_bill
+from compare.normalize import (
+    bill_compare_key,
+    format_date,
+    is_service_bill,
+    matches_only_identical,
+    same_customer,
+    vehicle_key,
+)
 from compare.records import CompareResult, Outcome, VoucherRow
 
 ADDED = "Added to track"
 REMOVED = "Removed from tracksheet"
 CHECK = "Check manually"
 KEEP = "No change"
+NEAR_MATCH_DAYS = 45
 
 BOTH_MATCH = "Both match"
 ONE_MATCH = "Only one match"
@@ -226,11 +235,42 @@ def _has_ledger_lines(record):
     return bool((getattr(record, "ledgers", "") or "").strip() or (getattr(record, "ledamts", "") or "").strip())
 
 
-def _service_matches(bill, hirise_rows):
+def _job_card_date(cards, delivery):
+    """Opening date of the visit this Hirise bill belongs to.
+
+    When the same job card has more than one date, the latest date on or
+    before the Hirise bill is the visit that was open for that bill.
+    """
+    dated = sorted({row.on for row in cards if row.on})
+    if not dated:
+        return None
+    if delivery:
+        opened = [day for day in dated if day <= delivery]
+        if opened:
+            return opened[-1]
+    return dated[0]
+
+
+def _covers_service_bill(bill_on, card_on, delivery_on):
+    """True when the service bill falls from the job card date through the next day.
+
+    The Tracksheet has no delivery date. The Hirise bill date is that day:
+    the service bill joins through the day after it.
+    """
+    if not bill_on or not card_on or not delivery_on:
+        return False
+    last = delivery_on + timedelta(days=1)
+    if card_on > last:
+        return False
+    return card_on <= bill_on <= last
+
+
+def _service_matches(bill, hirise_rows, card_groups):
     """Hirise bills this service bill belongs with.
 
-    A job card on the service bill wins. Otherwise the same vehicle and the
-    same bill date, because most service bills have an empty narration.
+    A job card on the service bill wins. Otherwise the same vehicle, and the
+    service bill's date falls on the Hirise bill's day or between the job card
+    date and the day after the Hirise bill.
     """
     if bill.job_card:
         rows = [
@@ -240,24 +280,40 @@ def _service_matches(bill, hirise_rows):
         ]
         if rows:
             return rows
-    if bill.vehicle and bill.on:
-        return [row for row in hirise_rows if row.vehicle == bill.vehicle and row.on == bill.on]
-    return []
+    if not bill.vehicle or not bill.on:
+        return []
+    by_job = defaultdict(list)
+    for row in hirise_rows:
+        if row.vehicle == bill.vehicle and row.job_card:
+            by_job[_key(row)].append(row)
+    matched = []
+    for key, rows in by_job.items():
+        if any(row.on == bill.on for row in rows):
+            matched.extend(rows)
+            continue
+        delivery = max((row.on for row in rows if row.on), default=None)
+        card_on = _job_card_date(card_groups.get(key, []), delivery)
+        if _covers_service_bill(bill.on, card_on, delivery):
+            matched.extend(rows)
+    return matched
 
 
-def link_service_bills(tally_groups, service_bills):
-    """Attach each service bill to one Hirise job, or mark the day ambiguous.
+def link_service_bills(tally_groups, service_bills, card_groups=None):
+    """Attach each service bill to one Hirise job, or mark the match ambiguous.
 
     Returns (attached, ambiguous_keys, unassigned, notes).
     attached maps (year, job card, vehicle) to service-bill records.
+    card_groups holds the Tracksheet dates for each job, including cards read
+    only so a job card opened before the compare range can still set the window.
     """
+    card_groups = card_groups or {}
     hirise_rows = [row for rows in tally_groups.values() for row in rows]
     attached = defaultdict(list)
     ambiguous = set()
     unassigned = []
     notes = {}
     for bill in service_bills:
-        matches = _service_matches(bill, hirise_rows)
+        matches = _service_matches(bill, hirise_rows, card_groups)
         jobs = []
         seen = set()
         for row in matches:
@@ -267,15 +323,23 @@ def link_service_bills(tally_groups, service_bills):
                 jobs.append(key)
         if len(jobs) == 1:
             attached[jobs[0]].append(bill)
-            notes[id(bill)] = "Service bill joined to the Hirise job on this day"
+            if any(row.on == bill.on for row in matches):
+                notes[id(bill)] = "Service bill joined to the Hirise job on this day"
+            else:
+                notes[id(bill)] = (
+                    "Service bill joined to the Hirise job. Its date is between "
+                    "the job card date and the day after the Hirise bill"
+                )
         elif len(jobs) > 1:
             ambiguous.update(jobs)
             notes[id(bill)] = (
-                "Service bill not joined: two Hirise bills share this customer and date"
+                "Service bill not joined: more than one Hirise job for this vehicle covers this date"
             )
         else:
             unassigned.append(bill)
-            notes[id(bill)] = "Service bill not joined: no single Hirise bill on this day"
+            notes[id(bill)] = (
+                "Service bill not joined: no Hirise job covers this date"
+            )
     return attached, ambiguous, unassigned, notes
 
 
@@ -321,8 +385,9 @@ _FILL_NOTE = (
     "Labour and spares are before GST. Nothing is written until you press Write."
 )
 _AMBIGUOUS_NOTE = (
-    "A service bill on this day was left out because two Hirise bills "
-    "are for this vehicle on the same day. Please check which job it belongs to."
+    "A service bill was left out because more than one Hirise job for this vehicle "
+    "covers that date, from the job card date through the day after the Hirise bill. "
+    "Please check which job it belongs to."
 )
 
 
@@ -353,6 +418,47 @@ def _apply_fill_display(outcome, fill, hirise_rows, ambiguous):
     return outcome
 
 
+def _money_is_stated(value):
+    """True when the field is a number, including 0. A blank field was not sent."""
+    text = (value or "").replace(",", "").replace(" ", "").replace("₹", "")
+    return text not in ("", "-")
+
+
+def _is_zero_bill(record):
+    """A Tally voucher whose labour, spares, and total are all written as 0.
+
+    A blank amount is left alone. Older rows and tests omit money when they
+    are about something else. A ₹0 bill states 0.
+    """
+    if not any(_money_is_stated(value) for value in (record.amount, record.labour, record.spares)):
+        return False
+    return (
+        parse_amount(record.amount) == 0
+        and parse_amount(record.labour) == 0
+        and parse_amount(record.spares) == 0
+    )
+
+
+def _zero_bill_outcome(bill):
+    number = bill.bill or "This bill"
+    outcome = Outcome(
+        mark=CHECK,
+        reason=f"Zero bill. {number} has no amount. Nothing was written.",
+        job_card=bill.job_card,
+        vehicle=bill.vehicle,
+        customer=bill.customer,
+        when=format_date(bill.on),
+        branch=bill.branch,
+        tally_bills=bill.bill,
+        service=bill.voucher_type or "Hirise Invoice Service",
+        items=bill.items,
+    )
+    _stamp_tally(outcome, [bill])
+    outcome.mark = CHECK
+    outcome.category = ONE_MATCH
+    return outcome
+
+
 def _unassigned_service_outcome(bill):
     fill = combine_fill([], [bill])
     outcome = Outcome(
@@ -360,7 +466,8 @@ def _unassigned_service_outcome(bill):
         reason=(
             f"Service bill {bill.bill or '—'} on {format_date(bill.on)} for "
             f"{bill.vehicle or bill.customer or 'this customer'} could not be joined to one job. "
-            "There was no single Hirise bill for this vehicle on that day. "
+            "A service bill joins a job when its date falls between the job card date "
+            "and the day after the Hirise bill. "
             "Nothing was written."
         ),
         vehicle=bill.vehicle,
@@ -417,7 +524,202 @@ def _voucher_rows(tally_records, notes=None):
     return rows
 
 
-def compare(track_records, tally_records, service_types=None):
+def _one_spelling_per_vehicle(track_records, tally_records, suggestion_records=None):
+    """KL63G80 and KL63G0080 are one vehicle. The Tracksheet spelling is kept."""
+    suggestion_records = list(suggestion_records or [])
+    spelling = {}
+    for record in list(track_records) + list(tally_records) + suggestion_records:
+        if record.vehicle:
+            spelling.setdefault(vehicle_key(record.vehicle), record.vehicle)
+
+    def respell(records):
+        out = []
+        for record in records:
+            wanted = spelling.get(vehicle_key(record.vehicle)) if record.vehicle else ""
+            if wanted and wanted != record.vehicle:
+                record = replace(record, vehicle=wanted)
+            out.append(record)
+        return out
+
+    return respell(track_records), respell(tally_records), respell(suggestion_records)
+
+
+def _year_from_sheet(track_records, tally_records):
+    """A Tally bill takes the Tracksheet year of its job card.
+
+    Job card and branch decide the job, so a card opened before 1 April and
+    billed after it still pairs. When the sheet has that job card in more
+    than one year, the bill keeps its own year.
+    """
+    years = defaultdict(set)
+    for record in track_records:
+        if record.job_card and record.financial_year:
+            years[record.job_card].add(record.financial_year)
+    out = []
+    for record in tally_records:
+        found = years.get(record.job_card) or set()
+        if len(found) == 1 and record.financial_year not in found:
+            record = replace(record, financial_year=next(iter(found)))
+        out.append(record)
+    return out
+
+
+def _date_clusters(rows):
+    """Split cards so each group spans at most 45 days. Undated cards stay together."""
+    dated = sorted((row for row in rows if row.on), key=lambda row: row.on)
+    clusters = []
+    for row in dated:
+        if clusters and _days_apart(clusters[-1][0].on, row.on) <= NEAR_MATCH_DAYS:
+            clusters[-1].append(row)
+        else:
+            clusters.append([row])
+    undated = [row for row in rows if not row.on]
+    if undated:
+        clusters.append(undated)
+    return clusters
+
+
+def _duplicate_outcome(track_rows, tally_rows):
+    described = _describe(track_rows)
+    described.mark = CHECK
+    described.reason = (
+        "This job card and vehicle are on the Tracksheet more than once. "
+        "Nothing was changed."
+    )
+    described.track_bill = _bills(track_rows)
+    described.tally_bills = _bills(tally_rows)
+    _stamp_sheet(described, track_rows)
+    _stamp_tally(described, tally_rows)
+    return _set_category(described, ONE_MATCH)
+
+
+def _days_apart(left, right):
+    if not left or not right:
+        return None
+    return abs((left - right).days)
+
+
+def _day_phrase(days):
+    if days == 0:
+        return "same day"
+    if days == 1:
+        return "1 day apart"
+    return f"{days} days apart"
+
+
+def _nearest_card(job_card, vehicle, bill_on, cards, customer):
+    """The closest Tracksheet card a bill with no exact match might belong to.
+
+    One character off, or the same last 4 digits within NEAR_MATCH_DAYS.
+    The customer name has to agree. The same job card is left out: that case
+    is already Check manually.
+    """
+    wanted = vehicle_key(vehicle)
+    if not wanted:
+        return None
+    serial = wanted[-4:] if len(wanted) >= 4 and wanted[-4:].isdigit() else ""
+    best = None
+    for card in cards:
+        if not card.job_card or not card.vehicle or card.job_card == job_card:
+            continue
+        if not same_customer(customer, card.customer):
+            continue
+        found = vehicle_key(card.vehicle)
+        if not found:
+            continue
+        days = _days_apart(bill_on, card.on)
+        plain = matches_only_identical(wanted) or matches_only_identical(found)
+        if found == wanted:
+            if days is None or days > NEAR_MATCH_DAYS:
+                continue
+            kind, rank = "same", 0
+        elif plain:
+            continue
+        elif len(found) == len(wanted) and sum(a != b for a, b in zip(found, wanted)) == 1:
+            kind, rank = "character", 1
+        elif serial and found[-4:] == serial and days is not None and days <= NEAR_MATCH_DAYS:
+            kind, rank = "last4", 2
+        else:
+            continue
+        item = (rank, days if days is not None else 10**6, card.job_card, card, kind, days)
+        if best is None or item[:3] < best[:3]:
+            best = item
+    if best is None:
+        return None
+    _rank, _gap, _card_no, card, kind, days = best
+    if kind == "character":
+        detail = "one character off"
+        if days is not None:
+            detail = f"{detail}, {_day_phrase(days)}"
+    elif kind == "same":
+        detail = f"same vehicle, {_day_phrase(days)}"
+    else:
+        detail = f"same last 4 digits, {_day_phrase(days)}"
+    sentence = f"Possible match: JC {card.job_card}, {card.vehicle}, {detail}."
+    return card, sentence
+
+
+def _same_registration_card(job_card, plate, bill_on, cards):
+    """A Tracksheet card whose registration text matches the bill, digit for digit.
+
+    The number is not a normal plate, so this is only a suggestion.
+    """
+    if not job_card or not plate:
+        return None
+    best = None
+    for card in cards:
+        if card.job_card != job_card or card.plate_text != plate:
+            continue
+        days = _days_apart(bill_on, card.on)
+        if days is None or days > NEAR_MATCH_DAYS:
+            continue
+        item = (days, card.row_number, card)
+        if best is None or item[:2] < best[:2]:
+            best = item
+    if best is None:
+        return None
+    days, _row, card = best
+    sentence = (
+        f"Possible match: JC {card.job_card}, {card.plate_text}, "
+        f"same registration, {_day_phrase(days)}."
+    )
+    return card, sentence
+
+
+def _assign_vehicle_by_customer(track_records, tally_records):
+    """Use the Tally vehicle when the Tracksheet registration is not a vehicle number.
+
+    The job card and the customer name have to be the same, and that job card's
+    bills have to show one vehicle. A different customer stays apart.
+    """
+    bills_for = defaultdict(list)
+    for record in tally_records:
+        if record.job_card and record.vehicle:
+            bills_for[(record.financial_year, record.job_card)].append(record)
+    filled = []
+    taken = set()
+    for record in track_records:
+        if record.vehicle or not record.job_card:
+            filled.append(record)
+            continue
+        bills = bills_for.get((record.financial_year, record.job_card), [])
+        vehicles = {row.vehicle for row in bills}
+        agreed = [row for row in bills if same_customer(record.customer, row.customer)]
+        agreed_vehicles = {row.vehicle for row in agreed}
+        if len(vehicles) == 1 and len(agreed_vehicles) == 1:
+            vehicle = next(iter(agreed_vehicles))
+            filled.append(replace(record, vehicle=vehicle))
+            taken.add((record.financial_year, record.job_card, vehicle))
+        else:
+            filled.append(record)
+    return filled, taken
+
+
+def compare(track_records, tally_records, service_types=None, suggestion_records=None):
+    track_records, tally_records, suggestion_records = _one_spelling_per_vehicle(
+        track_records, tally_records, suggestion_records
+    )
+    tally_records = _year_from_sheet(track_records, tally_records)
     chosen = None
     if service_types is not None:
         chosen = {str(name).strip() for name in service_types if str(name).strip()}
@@ -429,6 +731,13 @@ def compare(track_records, tally_records, service_types=None):
 
     service_bills = [record for record in tally_records if _service(record)]
     tally_records = [record for record in tally_records if not _service(record)]
+    zero_bills = [record for record in tally_records + service_bills if _is_zero_bill(record)]
+    zero_ids = {id(record) for record in zero_bills}
+    tally_records = [record for record in tally_records if id(record) not in zero_ids]
+    service_bills = [record for record in service_bills if id(record) not in zero_ids]
+    track_records, customer_vehicle_keys = _assign_vehicle_by_customer(
+        track_records, tally_records
+    )
     track_groups = defaultdict(list)
     tally_groups = defaultdict(list)
     tally_by_jc = defaultdict(list)
@@ -488,8 +797,8 @@ def compare(track_records, tally_records, service_types=None):
             vehicles = vehicles_for_card.get(
                 (record.financial_year, record.job_card), set()
             )
-            if len(vehicles) == 1:
-                only_vehicle = next(iter(vehicles))
+            only_vehicle = next(iter(vehicles)) if len(vehicles) == 1 else ""
+            if only_vehicle and not matches_only_identical(only_vehicle):
                 record = replace(record, vehicle=only_vehicle)
                 inferred_vehicle_keys.add(_key(record))
             else:
@@ -497,6 +806,12 @@ def compare(track_records, tally_records, service_types=None):
                     reason = (
                         "This Tally bill has a job card but no vehicle number, and that "
                         "job card is on more than one vehicle on the Tracksheet. Please check it."
+                    )
+                elif only_vehicle:
+                    reason = (
+                        "This Tally bill has no vehicle number. "
+                        f"The Tracksheet has {only_vehicle}. They were not matched, "
+                        "because the bill does not show that same number. Nothing was changed."
                     )
                 else:
                     reason = (
@@ -517,13 +832,37 @@ def compare(track_records, tally_records, service_types=None):
                 )
                 _copy_job_fields(outcome, [record])
                 _stamp_tally(outcome, [record])
+                same_registration = _same_registration_card(
+                    record.job_card,
+                    record.plate_text,
+                    record.on,
+                    list(track_records) + list(suggestion_records or []),
+                )
+                if same_registration is not None:
+                    card, sentence = same_registration
+                    _copy_job_fields(outcome, [card])
+                    _stamp_sheet(outcome, [card])
+                    outcome.suggest_job_card = card.job_card
+                    outcome.suggest_vehicle = card.plate_text
+                    outcome.reason = (
+                        "This bill is in Tally, but it is not on the Tracksheet. "
+                        "Check it before adding a job card. "
+                        + sentence
+                    )
                 outcomes.append(_set_category(outcome, ONE_MATCH))
                 continue
 
         tally_groups[_key(record)].append(record)
 
+    card_groups = defaultdict(list)
+    for key, rows in track_groups.items():
+        card_groups[key].extend(rows)
+    for record in suggestion_records or []:
+        if record.job_card and record.vehicle:
+            card_groups[_key(record)].append(record)
+
     attached, ambiguous_keys, unassigned, service_notes = link_service_bills(
-        tally_groups, service_bills
+        tally_groups, service_bills, card_groups
     )
 
     uncovered = 0
@@ -548,24 +887,27 @@ def compare(track_records, tally_records, service_types=None):
         for vehicle in vehicles:
             handled.add((year, card, vehicle))
 
+    near_cards = [
+        record
+        for record in list(track_records) + list(suggestion_records)
+        if record.job_card and record.vehicle
+    ]
+
     for key in sorted(set(track_groups) | set(tally_groups)):
         if key in handled:
             continue
         track_rows = track_groups.get(key, [])
         tally_rows = tally_groups.get(key, [])
 
+        if len(track_rows) > 1 and tally_rows:
+            outcomes.append(_duplicate_outcome(track_rows, tally_rows))
+            continue
         if len(track_rows) > 1:
-            described = _describe(track_rows)
-            described.mark = CHECK
-            described.reason = (
-                "This job card and vehicle are on the Tracksheet more than once. "
-                "Nothing was changed."
-            )
-            described.track_bill = _bills(track_rows)
-            described.tally_bills = _bills(tally_rows)
-            _stamp_sheet(described, track_rows)
-            _stamp_tally(described, tally_rows)
-            outcomes.append(_set_category(described, ONE_MATCH))
+            for cluster in _date_clusters(track_rows):
+                if len(cluster) > 1:
+                    outcomes.append(_duplicate_outcome(cluster, []))
+                else:
+                    uncovered += 1
             continue
 
         if track_rows and tally_rows:
@@ -599,6 +941,11 @@ def compare(track_records, tally_records, service_types=None):
                 date_note += (
                     " Tally had no vehicle number, so this was matched to the only "
                     "Tracksheet row for this job card."
+                )
+            if key in customer_vehicle_keys:
+                date_note += (
+                    " The Tracksheet registration was not a vehicle number, so this "
+                    "was matched by the job card and customer name."
                 )
 
             ambiguous = key in ambiguous_keys
@@ -707,7 +1054,10 @@ def compare(track_records, tally_records, service_types=None):
                 {
                     vehicle
                     for (group_year, group_card, vehicle) in track_groups
-                    if group_year == year and group_card == card and vehicle
+                    if group_year == year
+                    and group_card == card
+                    and vehicle
+                    and vehicle != tally_vehicle
                 }
             )
             if other_vehicles:
@@ -761,6 +1111,20 @@ def compare(track_records, tally_records, service_types=None):
             )
             if not described.category:
                 _set_category(described, NOT_MATCHING)
+            bill_on = min((row.on for row in tally_rows if row.on), default=None)
+            near = _nearest_card(
+                card,
+                tally_vehicle,
+                bill_on,
+                near_cards,
+                _join(row.customer for row in tally_rows),
+            )
+            if near is not None:
+                suggestion, sentence = near
+                _stamp_sheet(described, [suggestion])
+                described.suggest_job_card = suggestion.job_card
+                described.suggest_vehicle = suggestion.vehicle
+                described.reason = f"{described.reason} {sentence}"
             outcomes.append(described)
             continue
 
@@ -780,13 +1144,19 @@ def compare(track_records, tally_records, service_types=None):
     for bill in unassigned:
         outcomes.append(_unassigned_service_outcome(bill))
 
+    for bill in zero_bills:
+        outcomes.append(_zero_bill_outcome(bill))
+
     track_from, track_to = _span(track_records)
     tally_from, tally_to = _span(tally_records)
     return CompareResult(
         outcomes=outcomes,
-        vouchers=_voucher_rows(list(tally_records) + list(service_bills), service_notes),
+        vouchers=_voucher_rows(
+            list(tally_records) + list(service_bills) + list(zero_bills),
+            service_notes,
+        ),
         track_rows=len(track_records),
-        tally_rows=len(tally_records),
+        tally_rows=len(tally_records) + sum(1 for bill in zero_bills if not _service(bill)),
         uncovered_rows=uncovered,
         track_from=track_from,
         track_to=track_to,

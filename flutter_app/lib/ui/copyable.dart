@@ -22,9 +22,152 @@ Widget copyContextMenu(BuildContext context, SelectableRegionState state) {
   );
 }
 
+final _cellMenu = ContextMenuController(onRemove: _unhookEscape);
+
+/// Closes the cell Copy menu if it is open.
+void hideCellCopyMenu() {
+  if (_cellMenu.isShown) {
+    _cellMenu.remove();
+  }
+}
+
+bool _closeMenuOnEscape(KeyEvent event) {
+  if (event is KeyDownEvent &&
+      event.logicalKey == LogicalKeyboardKey.escape &&
+      _cellMenu.isShown) {
+    hideCellCopyMenu();
+    return true;
+  }
+  return false;
+}
+
+void _unhookEscape() {
+  HardwareKeyboard.instance.removeHandler(_closeMenuOnEscape);
+}
+
+void _showCellCopyMenu(BuildContext context, Offset position, String text) {
+  _cellMenu.show(
+    context: context,
+    contextMenuBuilder: (context) => TapRegion(
+      onTapOutside: (_) => hideCellCopyMenu(),
+      child: AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: TextSelectionToolbarAnchors(primaryAnchor: position),
+        buttonItems: [
+          ContextMenuButtonItem(
+            type: ContextMenuButtonType.copy,
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: text));
+              hideCellCopyMenu();
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+  HardwareKeyboard.instance.addHandler(_closeMenuOnEscape);
+}
+
+/// Wins the right-click as soon as the button goes down.
+///
+/// The window-wide selection area also listens for right-clicks. If the
+/// button is held past the tap timeout, both would open a menu and the
+/// empty one would replace Copy, so the cell claims the click first.
+class _RightClickRecognizer extends OneSequenceGestureRecognizer {
+  _RightClickRecognizer({super.debugOwner});
+
+  ValueChanged<Offset>? onRightClick;
+  Offset? _position;
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    return event.buttons == kSecondaryButton && super.isPointerAllowed(event);
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    _position = event.position;
+    resolve(GestureDisposition.accepted);
+  }
+
+  @override
+  void acceptGesture(int pointer) {
+    final position = _position;
+    _position = null;
+    if (position != null) {
+      onRightClick?.call(position);
+    }
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    _position = null;
+    stopTrackingPointer(pointer);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      stopTrackingPointer(event.pointer);
+    }
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {}
+
+  @override
+  String get debugDescription => 'cell right-click';
+}
+
+/// A right-click anywhere on [child] shows Copy for [copyText].
+///
+/// A [Copyable] inside it handles its own right-click first.
+class CopyOnRightClick extends StatelessWidget {
+  const CopyOnRightClick({
+    super.key,
+    required this.copyText,
+    required this.child,
+  });
+
+  final String copyText;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (copyText.isEmpty) {
+      return child;
+    }
+    return RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      gestures: {
+        _RightClickRecognizer:
+            GestureRecognizerFactoryWithHandlers<_RightClickRecognizer>(
+          () => _RightClickRecognizer(debugOwner: this),
+          (recognizer) {
+            recognizer.onRightClick = (position) {
+              if (context.mounted) {
+                _showCellCopyMenu(context, position, copyText);
+              }
+            };
+          },
+        ),
+      },
+      child: child,
+    );
+  }
+}
+
 /// Copies the highlighted words. Used by Ctrl+C.
 void copyHighlightedText() {
   _ActiveCopySelection.copy();
+}
+
+/// Clears the remembered highlight and the open menu. Used by tests.
+@visibleForTesting
+void resetHighlightedCopy() {
+  _ActiveCopySelection.region = null;
+  _ActiveCopySelection.text = '';
+  hideCellCopyMenu();
 }
 
 /// The words that are highlighted. Ctrl+C copies this text.
@@ -125,13 +268,26 @@ class _TextHoverCursorState extends State<TextHoverCursor> {
 
 /// One block of text that can be dragged and copied.
 ///
-/// Used inside a mouse-drag scroller. The selection gesture sits on the words
-/// only, so a drag that starts on blank space still scrolls.
+/// When [copyText] is set, a right-click anywhere in the block copies that
+/// value. A drag that misses the letters selects the whole value. Ctrl+C
+/// still copies only the highlighted letters.
 class Copyable extends StatefulWidget {
-  const Copyable({super.key, required this.child, this.onTap});
+  const Copyable({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.copyText,
+    this.fill = false,
+  });
 
   final Widget child;
   final VoidCallback? onTap;
+
+  /// Whole value copied by a right-click. Null keeps the word-selection menu.
+  final String? copyText;
+
+  /// Stretch across the cell so the drag and the right-click cover it.
+  final bool fill;
 
   @override
   State<Copyable> createState() => _CopyableState();
@@ -139,27 +295,89 @@ class Copyable extends StatefulWidget {
 
 class _CopyableState extends State<Copyable> {
   final _areaKey = GlobalKey<SelectionAreaState>();
+  String _highlighted = '';
+  Offset? _down;
+  bool _dragged = false;
 
   void _onSelectionChanged(SelectedContent? content) {
     final region = _areaKey.currentState?.selectableRegion;
-    if (region == null) {
+    final plain = content?.plainText ?? '';
+    _highlighted = plain;
+    if (region == null || plain.isEmpty) {
       return;
     }
-    if (content != null && content.plainText.isNotEmpty) {
-      _ActiveCopySelection.remember(region, content.plainText);
+    _ActiveCopySelection.remember(region, plain);
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (event.buttons != kPrimaryButton || event.kind != PointerDeviceKind.mouse) {
+      return;
     }
+    _down = event.position;
+    _dragged = false;
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    final start = _down;
+    if (start != null && (event.position - start).distance > 8) {
+      _dragged = true;
+    }
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    final dragged = _dragged;
+    _down = null;
+    _dragged = false;
+    final copyText = widget.copyText;
+    if (!dragged || copyText == null || copyText.isEmpty || _highlighted.isNotEmpty) {
+      return;
+    }
+    final region = _areaKey.currentState?.selectableRegion;
+    if (region == null || !region.mounted) {
+      return;
+    }
+    // The drag missed the letters. Keep the whole cell value for Ctrl+C,
+    // and highlight it.
+    _highlighted = copyText;
+    _ActiveCopySelection.remember(region, copyText);
+    region.selectAll();
   }
 
   @override
   Widget build(BuildContext context) {
-    final body = MouseRegion(
+    final copyText = widget.copyText;
+    Widget content = widget.child;
+    if (widget.fill) {
+      content = SizedBox.expand(
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: widget.child,
+        ),
+      );
+    }
+    Widget body = SelectionArea(
+      key: _areaKey,
+      contextMenuBuilder: copyContextMenu,
+      onSelectionChanged: _onSelectionChanged,
+      child: content,
+    );
+    if (copyText != null) {
+      body = CopyOnRightClick(copyText: copyText, child: body);
+      body = Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: _onPointerUp,
+        onPointerCancel: (_) {
+          _down = null;
+          _dragged = false;
+        },
+        child: body,
+      );
+    }
+    body = MouseRegion(
       cursor: SystemMouseCursors.text,
-      child: SelectionArea(
-        key: _areaKey,
-        contextMenuBuilder: copyContextMenu,
-        onSelectionChanged: _onSelectionChanged,
-        child: widget.child,
-      ),
+      child: body,
     );
     final onTap = widget.onTap;
     if (onTap == null) {

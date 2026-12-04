@@ -7,6 +7,7 @@ from compare.normalize import (
     as_text,
     bill_number,
     financial_year,
+    financial_year_from_order,
     financial_year_from_reference,
     format_amount,
     is_hirise_invoice_service,
@@ -87,7 +88,11 @@ def load_tally(path):
         vehicle = vehicle_cell(vehicle_value) if as_text(vehicle_value) else ""
         if not vehicle:
             vehicle = vehicle_in_text(particulars)
-        year = financial_year(on) or financial_year_from_reference(reference)
+        year = (
+            financial_year_from_order(reference)
+            or financial_year(on)
+            or financial_year_from_reference(reference)
+        )
         voucher_type = as_text(_cell(row, columns, "Voucher Type", "Type"))
         if not is_hirise_invoice_service(voucher_type):
             skipped += 1

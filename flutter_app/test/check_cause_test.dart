@@ -36,6 +36,16 @@ void main() {
       'Tally bill incomplete',
     );
     expect(
+      checkCause('Zero bill. KL10000126Z00591 has no amount. Nothing was written.'),
+      'Zero bill',
+    );
+    expect(
+      checkRowWriteEnabled(
+        'Zero bill. KL10000126Z00591 has no amount. Nothing was written.',
+      ),
+      isFalse,
+    );
+    expect(
       checkCause('Job card and vehicle match, but the totals differ. Tracksheet ₹1. Tally ₹2.'),
       'Total differs',
     );
@@ -69,6 +79,12 @@ void main() {
       'Job Card incomplete',
     );
     expect(
+      checkRowWriteEnabled(
+        'Job Card 005211 has no vehicle number. Nothing was changed.',
+      ),
+      isFalse,
+    );
+    expect(
       plainRemark(
         'Job card and vehicle match. The bill number on the Tracksheet is empty. '
         'Ready to fill: Bill # 5793, Labour ₹930, Spares ₹538.58. '
@@ -89,6 +105,21 @@ void main() {
     );
     expect(
       checkRowWriteEnabled(
+        'This bill is in Tally, but it is not on the Tracksheet. Check it before adding a job card. '
+        'Possible match: JC 006886, KL41R2932, same vehicle, 1 day apart.',
+      ),
+      isTrue,
+    );
+    expect(
+      plainRemark(
+        'This bill is in Tally, but it is not on the Tracksheet. Check it before adding a job card. '
+        'Possible match: JC 006886, KL41R2932, same vehicle, 1 day apart.',
+      ),
+      'This bill is in Tally, but it is not on the Tracksheet. Check it before adding a job card.\n'
+      'Possible match: JC 006886, KL41R2932, same vehicle, 1 day apart.',
+    );
+    expect(
+      checkRowWriteEnabled(
         'Job Card 006279 is on the Tracksheet for KL07AW0728. '
         'The Tally bill is for KL04AW0728. The vehicle numbers do not match.',
       ),
@@ -100,7 +131,7 @@ void main() {
         'No single Hirise bill on that day for this vehicle. Nothing was written to the Tracksheet.',
       ),
       'Service bill HO/SS1516/26-27 on 12 Oct 2026 for KL05BB3192 could not be joined to one job. '
-      'There was no single Hirise bill for this vehicle on that day. Nothing was written.',
+      'A service bill joins a job when its date falls between the job card date and the day after the Hirise bill. Nothing was written.',
     );
   });
 }

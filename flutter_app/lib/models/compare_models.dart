@@ -3,6 +3,10 @@ const onlyOneMatch = 'Only one match';
 const notMatching = 'Not matching';
 
 const statusAdded = 'Added to track';
+const statusAddedLabel = 'Add to track';
+
+/// The name shown on screen. The saved mark stays [statusAdded].
+String markLabel(String mark) => mark == statusAdded ? statusAddedLabel : mark;
 const statusRemoved = 'Removed from tracksheet';
 const statusCheck = 'Check manually';
 const statusKeep = 'No change';
@@ -45,6 +49,8 @@ class OutcomeRow {
     this.sheetWhen = '',
     this.sheetKnown = false,
     this.sheetRowId = 0,
+    this.suggestJobCard = '',
+    this.suggestVehicle = '',
   });
 
   final String mark;
@@ -83,6 +89,10 @@ class OutcomeRow {
   final String sheetWhen;
   final bool sheetKnown;
   final int sheetRowId;
+
+  /// Tracksheet card suggested for a bill that has no exact match.
+  final String suggestJobCard;
+  final String suggestVehicle;
 
   factory OutcomeRow.fromJson(Map<String, dynamic> json) {
     final mark = (json['mark'] ?? '').toString();
@@ -124,6 +134,8 @@ class OutcomeRow {
       sheetWhen: (json['sheet_when'] ?? '').toString(),
       sheetKnown: json.containsKey('sheet_bill'),
       sheetRowId: int.tryParse('${json['sheet_row_id'] ?? ''}') ?? 0,
+      suggestJobCard: (json['suggest_job_card'] ?? '').toString(),
+      suggestVehicle: (json['suggest_vehicle'] ?? '').toString(),
     );
   }
 
@@ -163,6 +175,8 @@ class OutcomeRow {
         if (sheetKnown) 'sheet_vas': sheetVas,
         if (sheetKnown) 'sheet_when': sheetWhen,
         'sheet_row_id': sheetRowId,
+        'suggest_job_card': suggestJobCard,
+        'suggest_vehicle': suggestVehicle,
       };
 }
 

@@ -192,7 +192,7 @@ def reason_table():
         ),
         (
             "Service bill not assigned",
-            "A service bill could not be joined to one Hirise bill. That day had no single Hirise bill for this vehicle, or it had two.",
+            "A service bill could not be joined to one Hirise job. It joins when its date falls between the job card date and the day after the Hirise bill, and only one job covers that date.",
             "Look at the bills in Tally. Write all will not pick one.",
         ),
         (

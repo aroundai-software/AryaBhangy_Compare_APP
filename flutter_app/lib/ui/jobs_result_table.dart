@@ -6,14 +6,16 @@ import 'check_review.dart';
 import 'copyable.dart';
 import 'theme.dart';
 
-/// Allows mouse / trackpad drag so the table can scroll sideways on Windows.
+/// Trackpad, touch, and stylus can drag the table.
+///
+/// A mouse drag selects the cell text instead, so copying does not fight
+/// the scroll. The wheel and the scrollbars still move the table.
 class _TableScrollBehavior extends MaterialScrollBehavior {
   const _TableScrollBehavior();
 
   @override
   Set<PointerDeviceKind> get dragDevices => const {
         PointerDeviceKind.touch,
-        PointerDeviceKind.mouse,
         PointerDeviceKind.trackpad,
         PointerDeviceKind.stylus,
       };
@@ -44,28 +46,32 @@ class JobsResultTable extends StatefulWidget {
   static const double itemsWidth = 360;
   static const double remarksWidth = 400;
   static const double vasWidth = 220;
+  static const double customerWidth = 160;
+  static const double modelWidth = 130;
+  static const double serviceWidth = 150;
+  static const double statusWidth = 100;
 
   // Sticky identity columns (marked in the tracksheet UI).
   static const double colIndex = 40;
   static const double colJc = 72;
-  static const double colDate = 90;
+  static const double colDate = 112;
   static const double colReg = 110;
   static const double stickyColsWidth =
-      colIndex + colJc + colDate + colReg; // 312
+      colIndex + colJc + colDate + colReg; // 334
   static const double stickyPadLeft = 12;
   static const double stickyPadRight = 8;
   static const double stickyPaneWidth =
-      stickyPadLeft + stickyColsWidth + stickyPadRight; // 332
+      stickyPadLeft + stickyColsWidth + stickyPadRight; // 354
 
   // Scrollable body columns (CUSTOMER … REMARKS).
-  static const double scrollColsWidth = 140 +
+  static const double scrollColsWidth = customerWidth +
       100 +
-      130 +
-      110 +
+      modelWidth +
+      serviceWidth +
       100 +
       100 +
       90 +
-      100 +
+      statusWidth +
       vasWidth +
       itemsWidth +
       72 +
@@ -73,7 +79,7 @@ class JobsResultTable extends StatefulWidget {
       72 +
       80 +
       80 +
-      remarksWidth; // 2226
+      remarksWidth; // 2286
   static const double scrollPadRight = 12;
   static const double scrollPaneWidth = scrollColsWidth + scrollPadRight;
 
@@ -173,14 +179,27 @@ class _JobsResultTableState extends State<JobsResultTable> {
                   style: const TextStyle(color: tsMuted),
                 ),
               )
-            : ScrollConfiguration(
-                behavior: const _TableScrollBehavior(),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildStickyPane(),
-                    Expanded(child: _buildScrollablePane()),
-                  ],
+            // Each cell is its own selection area. Keeping the window-wide
+            // selection out of the table stops it from fighting the cells
+            // and from auto-scrolling a table wider than the window.
+            : SelectionContainer.disabled(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification is ScrollStartNotification) {
+                      hideCellCopyMenu();
+                    }
+                    return false;
+                  },
+                  child: ScrollConfiguration(
+                    behavior: const _TableScrollBehavior(),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildStickyPane(),
+                        Expanded(child: _buildScrollablePane()),
+                      ],
+                    ),
+                  ),
                 ),
               ),
       ),
@@ -320,14 +339,14 @@ class _ScrollHeader extends StatelessWidget {
       padding: const EdgeInsets.only(right: JobsResultTable.scrollPadRight),
       child: const Row(
         children: [
-          _H('CUSTOMER', 140),
+          _H('CUSTOMER', JobsResultTable.customerWidth),
           _H('PHONE', 100),
-          _H('MODEL', 130),
-          _H('SERVICE', 110),
+          _H('MODEL', JobsResultTable.modelWidth),
+          _H('SERVICE', JobsResultTable.serviceWidth),
           _H('BOOKING', 100),
           _H('ADVISER', 100),
           _H('TECH', 90),
-          _H('STATUS', 100),
+          _H('STATUS', JobsResultTable.statusWidth),
           _H('VAS', JobsResultTable.vasWidth, tip: 'Service-bill name from Tally'),
           _H('ITEMS', JobsResultTable.itemsWidth),
           _H('BILL #', 72, tip: 'Last 4 digits of the Hirise bill'),
@@ -352,6 +371,8 @@ class _H extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Copyable(
+      copyText: label,
+      fill: true,
       child: Text(
         label,
         style: const TextStyle(
@@ -384,6 +405,65 @@ Color _rowColor(String mark) {
 
 const _body = TextStyle(color: tsInk, fontSize: 12);
 const _muted = TextStyle(color: tsMuted, fontSize: 12);
+
+/// The two dates, stacked in the existing DATE column.
+class _DateCell extends StatelessWidget {
+  const _DateCell(this.row);
+
+  final OutcomeRow row;
+
+  @override
+  Widget build(BuildContext context) {
+    final jc = row.sheetWhen.trim();
+    final bill = row.tallyWhen.trim();
+    if (jc.isEmpty && bill.isEmpty) {
+      return Text(row.when, style: _body);
+    }
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (jc.isNotEmpty) _DateLine('JC date', jc),
+        if (jc.isNotEmpty && bill.isNotEmpty) const SizedBox(height: 4),
+        if (bill.isNotEmpty) _DateLine('Bill date', bill),
+      ],
+    );
+  }
+}
+
+class _DateLine extends StatelessWidget {
+  const _DateLine(this.label, this.value);
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(color: tsMuted, fontSize: 10, height: 1.1),
+        ),
+        Text(value, style: const TextStyle(color: tsInk, fontSize: 12, height: 1.15)),
+      ],
+    );
+  }
+}
+
+String _dateCopyText(OutcomeRow row) {
+  final jc = row.sheetWhen.trim();
+  final bill = row.tallyWhen.trim();
+  final lines = <String>[
+    if (jc.isNotEmpty) 'JC date $jc',
+    if (bill.isNotEmpty) 'Bill date $bill',
+  ];
+  if (lines.isEmpty) {
+    return row.when;
+  }
+  return lines.join('\n');
+}
 
 class _StickyDataRow extends StatelessWidget {
   const _StickyDataRow({
@@ -419,59 +499,64 @@ class _StickyDataRow extends StatelessWidget {
             children: [
               _C(
                 width: JobsResultTable.colIndex,
-                child: Copyable(child: Text('$index', style: _muted)),
+                copyText: '$index',
+                child: Text('$index', style: _muted),
               ),
               _C(
                 width: JobsResultTable.colJc,
+                copyText: row.jobCard,
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Copyable(
-                      child: Text(
-                        row.jobCard,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 12,
-                        ),
+                    Text(
+                      row.jobCard,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
                       ),
                     ),
                     if (onWrite != null && row.jobCard.isNotEmpty)
-                      written
-                          ? const Copyable(
-                              child: Text(
+                      SelectionContainer.disabled(
+                        child: written
+                            ? const Text(
                                 'Saved',
                                 style: TextStyle(
                                   color: tsGreen,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                 ),
+                              )
+                            : TextButton(
+                                onPressed: () => onWrite!(row),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: tsGreen,
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: const Size(0, 22),
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                child: const Text(
+                                  'Write',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                               ),
-                            )
-                          : TextButton(
-                              onPressed: () => onWrite!(row),
-                              style: TextButton.styleFrom(
-                                foregroundColor: tsGreen,
-                                padding: EdgeInsets.zero,
-                                minimumSize: const Size(0, 22),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              child: const Text(
-                                'Write',
-                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-                              ),
-                            ),
+                      ),
                   ],
                 ),
               ),
               _C(
                 width: JobsResultTable.colDate,
-                child: Copyable(child: Text(row.when, style: _body)),
+                copyText: _dateCopyText(row),
+                child: _DateCell(row),
               ),
               _C(
                 width: JobsResultTable.colReg,
-                child: Copyable(child: Text(row.vehicle, style: _body)),
+                copyText: row.vehicle,
+                child: Text(row.vehicle, style: _body),
               ),
             ],
           ),
@@ -506,68 +591,97 @@ class _ScrollDataRow extends StatelessWidget {
           child: Row(
             children: [
               _C(
-                width: 140,
-                child: Copyable(
-                  child: Text(row.customer, style: _body, maxLines: 2),
+                width: JobsResultTable.customerWidth,
+                copyText: row.customer,
+                child: Text(row.customer, style: _body),
+              ),
+              _C(
+                width: 100,
+                copyText: row.phone,
+                child: Text(row.phone, style: _body),
+              ),
+              _C(
+                width: JobsResultTable.modelWidth,
+                copyText: row.model,
+                child: Text(row.model, style: _body),
+              ),
+              _C(
+                width: JobsResultTable.serviceWidth,
+                copyText: row.service,
+                child: _Pill(
+                  text: row.service,
+                  tone: _PillTone.service,
+                  wrap: true,
                 ),
               ),
               _C(
                 width: 100,
-                child: Copyable(child: Text(row.phone, style: _body)),
-              ),
-              _C(
-                width: 130,
-                child: Copyable(
-                  child: Text(row.model, style: _body, maxLines: 2),
-                ),
-              ),
-              _C(
-                width: 110,
-                child: _Pill(text: row.service, tone: _PillTone.service),
+                copyText: row.booking,
+                child: Text(row.booking, style: _body),
               ),
               _C(
                 width: 100,
-                child: Copyable(child: Text(row.booking, style: _body)),
-              ),
-              _C(
-                width: 100,
-                child: Copyable(child: Text(row.adviser, style: _body)),
+                copyText: row.adviser,
+                child: Text(row.adviser, style: _body),
               ),
               _C(
                 width: 90,
-                child: Copyable(child: Text(row.technician, style: _body)),
+                copyText: row.technician,
+                child: Text(row.technician, style: _body),
               ),
               _C(
-                width: 100,
-                child: _Pill(text: row.status, tone: _PillTone.status),
+                width: JobsResultTable.statusWidth,
+                copyText: row.status,
+                child: _Pill(
+                  text: row.status,
+                  tone: _PillTone.status,
+                  wrap: true,
+                ),
               ),
-              _C(width: JobsResultTable.vasWidth, child: _VasCell(text: row.vas)),
+              _C(
+                width: JobsResultTable.vasWidth,
+                copyText: _vasCopyText(row.vas),
+                child: _VasCell(text: row.vas),
+              ),
               _C(
                 width: JobsResultTable.itemsWidth,
+                copyText: _itemsCopyText(row.items),
                 child: _ItemsCell(text: row.items, jobCard: row.jobCard),
               ),
               _C(
                 width: 72,
-                child: Copyable(child: Text(row.trackBill, style: _body)),
+                copyText: row.trackBill,
+                child: Text(row.trackBill, style: _body),
               ),
               _C(
                 width: 72,
-                child: Copyable(child: Text(row.labour, style: _body)),
+                copyText: row.labour,
+                child: Text(row.labour, style: _body),
               ),
               _C(
                 width: 72,
-                child: Copyable(child: Text(row.spares, style: _body)),
+                copyText: row.spares,
+                child: Text(row.spares, style: _body),
               ),
               _C(
                 width: 80,
-                child: Copyable(child: Text(row.payment, style: _body)),
+                copyText: row.payment,
+                child: Text(row.payment, style: _body),
               ),
               _C(
                 width: 80,
-                child: Copyable(child: Text(row.amount, style: _body)),
+                copyText: row.amount,
+                child: Text(row.amount, style: _body),
               ),
               _C(
                 width: JobsResultTable.remarksWidth,
+                copyText: _remarkCopyText(
+                  plainRemark(
+                    row.reason,
+                    jobCard: row.jobCard,
+                    vehicle: row.vehicle,
+                  ),
+                ),
                 child: _RemarksCell(
                   text: plainRemark(
                     row.reason,
@@ -585,21 +699,49 @@ class _ScrollDataRow extends StatelessWidget {
 }
 
 class _C extends StatelessWidget {
-  const _C({required this.width, required this.child});
+  const _C({required this.width, required this.child, this.copyText});
 
   final double width;
   final Widget child;
 
+  /// Value copied by a right-click anywhere in this cell.
+  final String? copyText;
+
   @override
   Widget build(BuildContext context) {
+    final padded = Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: child,
+    );
+    final value = copyText;
     return SizedBox(
       width: width,
-      child: Padding(
-        padding: const EdgeInsets.only(right: 8),
-        child: child,
-      ),
+      child: value == null
+          ? padded
+          : Copyable(copyText: value, fill: true, child: padded),
     );
   }
+}
+
+String _vasCopyText(String text) {
+  return text
+      .split(RegExp(r'[,;|]'))
+      .map((name) => name.trim())
+      .where((name) => name.isNotEmpty)
+      .join(', ');
+}
+
+String _itemsCopyText(String text) {
+  final lines = _itemLines(text);
+  if (lines.isEmpty) {
+    return '—';
+  }
+  return lines.join('\n');
+}
+
+String _remarkCopyText(String text) {
+  final raw = text.trim();
+  return raw.isEmpty ? '—' : raw;
 }
 
 /// Full stock/VAS names that have no digits — must not be rejoined after `, `.
@@ -725,6 +867,7 @@ class _ItemsCellState extends State<_ItemsCell> {
                     children: [
                       Expanded(
                         child: Copyable(
+                          copyText: title,
                           child: Text(
                             title,
                             style: const TextStyle(
@@ -752,9 +895,11 @@ class _ItemsCellState extends State<_ItemsCell> {
                         separatorBuilder: (context, index) =>
                             const SizedBox(height: 6),
                         itemBuilder: (context, index) {
+                          final line = '${index + 1}. ${lines[index]}';
                           return Copyable(
+                            copyText: line,
                             child: Text(
-                              '${index + 1}. ${lines[index]}',
+                              line,
                               style: const TextStyle(
                                 color: tsInk,
                                 fontSize: 13,
@@ -787,9 +932,7 @@ class _ItemsCellState extends State<_ItemsCell> {
   Widget build(BuildContext context) {
     final lines = _itemLines(widget.text);
     if (lines.isEmpty) {
-      return const Copyable(
-        child: Text('—', style: TextStyle(color: tsMuted, fontSize: 12)),
-      );
+      return const Text('—', style: TextStyle(color: tsMuted, fontSize: 12));
     }
 
     const style = TextStyle(fontSize: 11, color: tsInk, height: 1.25);
@@ -807,15 +950,12 @@ class _ItemsCellState extends State<_ItemsCell> {
             children: [
               Row(
                 children: [
-                  Copyable(
-                    onTap: () => _openExpanded(lines),
-                    child: Text(
-                      countLabel,
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: tsMuted,
-                      ),
+                  Text(
+                    countLabel,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: tsMuted,
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -839,13 +979,10 @@ class _ItemsCellState extends State<_ItemsCell> {
                         itemBuilder: (context, index) {
                           return Padding(
                             padding: const EdgeInsets.only(bottom: 2),
-                            child: Copyable(
-                              onTap: () => _openExpanded(lines),
-                              child: Text(
-                                lines[index],
-                                softWrap: true,
-                                style: style,
-                              ),
+                            child: Text(
+                              lines[index],
+                              softWrap: true,
+                              style: style,
                             ),
                           );
                         },
@@ -885,9 +1022,7 @@ class _RemarksCellState extends State<_RemarksCell> {
   Widget build(BuildContext context) {
     final raw = widget.text.trim();
     if (raw.isEmpty) {
-      return const Copyable(
-        child: Text('—', style: TextStyle(color: tsMuted, fontSize: 12)),
-      );
+      return const Text('—', style: TextStyle(color: tsMuted, fontSize: 12));
     }
     return SizedBox(
       height: JobsResultTable.rowHeight - 20,
@@ -902,14 +1037,12 @@ class _RemarksCellState extends State<_RemarksCell> {
             child: SingleChildScrollView(
               controller: _vertical,
               primary: false,
-              child: Copyable(
-                child: Text(
-                  raw,
-                  style: const TextStyle(
-                    color: tsInk,
-                    fontSize: 12,
-                    height: 1.3,
-                  ),
+              child: Text(
+                raw,
+                style: const TextStyle(
+                  color: tsInk,
+                  fontSize: 12,
+                  height: 1.3,
                 ),
               ),
             ),
@@ -954,19 +1087,17 @@ class _Pill extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         decoration: BoxDecoration(
           color: colors.$1,
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(wrap ? 8 : 999),
         ),
-        child: Copyable(
-          child: Text(
-            text,
-            softWrap: wrap,
-            maxLines: wrap ? null : 1,
-            overflow: wrap ? TextOverflow.visible : TextOverflow.ellipsis,
-            style: TextStyle(
-              color: colors.$2,
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-            ),
+        child: Text(
+          text,
+          softWrap: wrap,
+          maxLines: wrap ? null : 1,
+          overflow: wrap ? TextOverflow.visible : TextOverflow.ellipsis,
+          style: TextStyle(
+            color: colors.$2,
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
           ),
         ),
       ),

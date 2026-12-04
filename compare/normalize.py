@@ -2,10 +2,37 @@ import re
 from datetime import date, datetime
 
 _ORDER_JC = re.compile(r"JC(?:-[A-Z0-9]+)*-(\d{6})\b", re.IGNORECASE)
+# HiRise order number, e.g. JC-KL10BB01-02-2627-002034. 2627 is the job card's year.
+_ORDER_TOKEN = re.compile(r"\bJC(?:\s*-\s*[A-Z0-9]+)+", re.IGNORECASE)
+_ORDER_YEAR = re.compile(r"JC-[A-Z0-9]+-\d{2}-(\d{2})(\d{2})-\d{6}", re.IGNORECASE)
+_PLATE_PARTS = re.compile(r"([A-Z]{2}\d{2}[A-Z]{0,3})(\d{1,4})")
+_CUSTOMER_NOISE = {
+    "AND",
+    "PRIVATE",
+    "LIMITED",
+    "LTD",
+    "PVT",
+    "DIRECTOR",
+    "MOTORS",
+    "THE",
+    "MR",
+    "MRS",
+    "MS",
+}
 _LEADING_REFERENCE = re.compile(r"^\s*(\d{1,6})\s*/\s*(\d{2})\b")
 # Allow spaces, hyphens, colons, and semicolons (Tally writes "KL; 42Z 3312" and "KA 19 H J 0759").
 _VEHICLE = re.compile(
     r"\b([A-Z]{2})\s*[-:;]?\s*(\d{1,2})\s*[-:;]?\s*([A-Z](?:\s*[-:;]?\s*[A-Z]){0,2})\s*[-:;]?\s*(\d{1,4})\b",
+    re.IGNORECASE,
+)
+# KL 42 579 and KL42579. The district is two digits and there is no letter series.
+_VEHICLE_NO_LETTER = re.compile(
+    r"\b([A-Z]{2})\s*[-:;]?\s*(\d{2})\s*[-:;]?\s*(\d{1,4})\b",
+    re.IGNORECASE,
+)
+# Bharat series: 22BH1231B, also written 22 BH 1231 B. Year, BH, four digits, one or two letters.
+_BH_VEHICLE = re.compile(
+    r"\b(\d{2})\s*[-:;]?\s*BH\s*[-:;]?\s*(\d{4})\s*[-:;]?\s*([A-Z]{1,2})\b",
     re.IGNORECASE,
 )
 _COMPACT_VEHICLE = re.compile(r"^[A-Z]{2}\d{1,2}[A-Z]{1,3}\d{1,4}$")
@@ -69,6 +96,17 @@ def financial_year_from_reference(value) -> str:
     return f"{start}-{str(start + 1)[-2:]}"
 
 
+def financial_year_from_order(value) -> str:
+    """Job card year from a HiRise order number (JC-KL100001-02-2627-007063 is 2026-27)."""
+    match = _ORDER_YEAR.search(re.sub(r"\s+", "", as_text(value)))
+    if not match:
+        return ""
+    first, second = int(match.group(1)), int(match.group(2))
+    if second != (first + 1) % 100:
+        return ""
+    return f"{2000 + first}-{match.group(2)}"
+
+
 def job_card(value) -> str:
     """Job-card number from a tracksheet cell, a Tally reference, or a HiRise order number.
 
@@ -91,16 +129,110 @@ def job_card(value) -> str:
     return ""
 
 
-def vehicle_in_text(value) -> str:
-    text = as_text(value).upper()
-    if not text:
-        return ""
-    match = _VEHICLE.search(text)
+def _bharat_vehicle(text) -> str:
+    match = _BH_VEHICLE.search(text)
     if not match:
         return ""
-    state, district, letters, serial = match.groups()
-    letters = re.sub(r"[^A-Z]", "", letters.upper())
-    return f"{state.upper()}{district.zfill(2)}{letters}{serial}"
+    year, serial, letters = match.groups()
+    return f"{year}BH{serial}{letters.upper()}"
+
+
+def vehicle_in_text(value) -> str:
+    text = _ORDER_TOKEN.sub(" ", as_text(value)).upper()
+    if not text:
+        return ""
+    bharat = _bharat_vehicle(text)
+    if bharat:
+        return bharat
+    match = _VEHICLE.search(text)
+    if match:
+        state, district, letters, serial = match.groups()
+        letters = re.sub(r"[^A-Z]", "", letters.upper())
+        return f"{state.upper()}{district.zfill(2)}{letters}{serial}"
+    plain = _VEHICLE_NO_LETTER.search(text)
+    if not plain:
+        return ""
+    state, district, serial = plain.groups()
+    return f"{state.upper()}{district}{serial}"
+
+
+def vehicle_in_narration(value) -> str:
+    """Vehicle in a Tally narration or reference.
+
+    The HiRise order number is skipped. Angamaly's dealer code KL10BB01 in
+    JC-KL10BB01-02-2627-002034 has the shape of a vehicle number.
+    """
+    return vehicle_in_text(_ORDER_TOKEN.sub(" ", as_text(value)))
+
+
+def same_customer(left, right) -> bool:
+    """True when the two names share a word, once the vehicle number is removed.
+
+    Tally often writes the vehicle on the end of the party name. The Tracksheet
+    sometimes joins two spellings with "and".
+    """
+    return bool(_customer_words(left) & _customer_words(right))
+
+
+def _customer_words(value):
+    text = _BH_VEHICLE.sub(" ", as_text(value).upper())
+    text = _VEHICLE.sub(" ", text)
+    text = _COMPACT_VEHICLE_FIND.sub(" ", text)
+    words = set()
+    for word in re.findall(r"[A-Z]+", text):
+        if len(word) < 2 or word in _CUSTOMER_NOISE:
+            continue
+        words.add(word)
+    return words
+
+
+def is_plain_vehicle(value) -> bool:
+    """True for a number with no letter series, such as KL42579."""
+    return bool(_VEHICLE_NO_LETTER.fullmatch(as_text(value).upper()))
+
+
+def is_bharat_vehicle(value) -> bool:
+    """True for a Bharat-series number, such as 22BH1231B."""
+    return bool(_BH_VEHICLE.fullmatch(as_text(value).upper()))
+
+
+def matches_only_identical(value) -> bool:
+    """These numbers match only when Tally and the Tracksheet show the same one."""
+    return is_plain_vehicle(value) or is_bharat_vehicle(value)
+
+
+def vehicle_key(value) -> str:
+    """Vehicle for matching only. The last part is padded to 4 digits (KL63G80 is KL63G0080).
+
+    A number with no letter is not padded. KL42579 matches KL 42 579, and it
+    does not match KL420579.
+    """
+    text = as_text(value).upper()
+    if is_plain_vehicle(text) or is_bharat_vehicle(text):
+        return text
+    match = _PLATE_PARTS.fullmatch(text)
+    if not match:
+        return text
+    return match.group(1) + match.group(2).zfill(4)
+
+
+_LOOSE_PLATE = re.compile(r"([A-Z]{2})(\d{2})([0-9][A-Z]|[A-Z][0-9])(\d{3,4})(?!\d)")
+
+
+def loose_plate(value) -> str:
+    """Registration text that has a digit where the letter series should be.
+
+    KL440P3067 and "KL 44 0P 3067" are the same text. A normal plate is left
+    to vehicle_in_text, so this stays empty for KL44P3067.
+    """
+    if vehicle_in_text(value):
+        return ""
+    compact = re.sub(r"[^A-Z0-9]", "", as_text(value).upper())
+    match = _LOOSE_PLATE.search(compact)
+    if not match:
+        return ""
+    state, district, series, serial = match.groups()
+    return f"{state}{district}{series}{serial}"
 
 
 def vehicle_cell(value) -> str:

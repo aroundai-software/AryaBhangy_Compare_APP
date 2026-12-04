@@ -18,7 +18,14 @@ from compare.engine import (
 assert ADDED == "Added to track"
 assert REMOVED == "Removed from tracksheet"
 from compare.load import load_tally
-from compare.normalize import bill_compare_key, is_service_bill, job_card, vehicle_cell, vehicle_in_text
+from compare.normalize import (
+    bill_compare_key,
+    is_service_bill,
+    job_card,
+    loose_plate,
+    vehicle_cell,
+    vehicle_in_text,
+)
 from compare.tally_gateway import _vouchers_from_xml
 from compare.records import Record
 from compare.sample_tally import write_sample
@@ -57,6 +64,14 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(job_card("2846"), "002846")
         self.assertEqual(job_card("HO/SS1690/26-27"), "")
 
+    def test_a_zero_in_the_letter_place_is_kept_as_registration_text(self):
+        party = "NAJEEM  - KL  44 0P 3067"
+        self.assertEqual(vehicle_in_text(party), "")
+        self.assertEqual(loose_plate(party), "KL440P3067")
+        self.assertEqual(loose_plate("KL440P3067"), "KL440P3067")
+        self.assertEqual(loose_plate("KL44P3067"), "")
+        self.assertEqual(loose_plate("JC-KL100001-02-2627-004696"), "")
+
     def test_vehicle_cleanup(self):
         self.assertEqual(vehicle_cell("KL 41W 2782"), "KL41W2782")
         self.assertEqual(vehicle_in_text("MATHAI - KL 41W 2782"), "KL41W2782")
@@ -80,6 +95,17 @@ class NormalizeTests(unittest.TestCase):
         # Must not keep party name stuck to the reg.
         self.assertEqual(vehicle_cell("RAINAKA19HJ0759"), "KA19HJ0759")
         self.assertNotEqual(vehicle_cell("RAINA - KA 19 H J 0759"), "RAINAKA19HJ0759")
+        # No letter series. The sheet stores KL42579 and Tally writes KL 42 579.
+        self.assertEqual(vehicle_in_text("RAGHU-KL 42 579"), "KL42579")
+        self.assertEqual(vehicle_in_text("KL 42 579"), "KL42579")
+        self.assertEqual(vehicle_cell("KL42579"), "KL42579")
+        self.assertEqual(vehicle_in_text("JC-KL100001-02-2627-005585"), "")
+        self.assertEqual(vehicle_in_text("22BH1231B"), "22BH1231B")
+        self.assertEqual(vehicle_in_text("22 BH 1231 B"), "22BH1231B")
+        self.assertEqual(vehicle_cell("22BH1231B"), "22BH1231B")
+        self.assertEqual(vehicle_in_text("RIJO RAJAN 22BH1231B"), "22BH1231B")
+        self.assertEqual(vehicle_cell("RIJO RAJAN 22BH1231B"), "22BH1231B")
+        self.assertNotEqual(vehicle_cell("RIJO RAJAN 22BH1231B"), "AN22BH1231")
 
     def test_tally_bill_line_uses_narration_and_party_name(self):
         text = """<BILLS><BILL>
@@ -688,6 +714,475 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(sulaiman.vas, "ANTI RUST COATING")
         self.assertNotIn("AMC", sulaiman.vas)
 
+    def test_vehicle_without_a_letter_matches_the_sheet(self):
+        track = [
+            record(
+                job_card="005585",
+                vehicle="KL42579",
+                customer="REGHU A R",
+                on=date(2026, 9, 21),
+                bill="",
+                labour="",
+                spares="",
+                status="Received",
+            )
+        ]
+        hirise = record(
+            source="tally",
+            job_card="005585",
+            vehicle="KL42579",
+            customer="RAGHU",
+            on=date(2026, 9, 25),
+            bill="KL10000126005041",
+            amount="3,061.55",
+            voucher_type="Hirise Invoice Service",
+            ledgers=(
+                "RAGHU-KL 42 579, SERVICE-GST, LABOUR CHARGE, Paid Service, "
+                "Output-SGST 9%, Output-CGST 9%, Output-SGST 9%-Labour, Output-CGST 9%-Labour"
+            ),
+            ledamts="3061.55, 1109.55, 1485.00, 0.00, 99.85, 99.85, 133.65, 133.65",
+        )
+        result = compare(track, [hirise])
+        row = next(outcome for outcome in result.outcomes if outcome.job_card == "005585")
+        self.assertEqual(row.mark, ADDED)
+        self.assertEqual(row.vehicle, "KL42579")
+        self.assertEqual(row.labour, "1,485")
+        self.assertEqual(row.spares, "1,109.55")
+        self.assertEqual(row.amount, "3,061.55")
+        self.assertNotIn("no vehicle", row.reason.lower())
+
+    def test_a_different_number_without_a_letter_stays_apart(self):
+        track = [record(job_card="005585", vehicle="KL42579", on=date(2026, 9, 21))]
+        hirise = record(
+            source="tally",
+            job_card="005585",
+            vehicle="KL420579",
+            on=date(2026, 9, 25),
+            bill="KL10000126005041",
+            voucher_type="Hirise Invoice Service",
+        )
+        result = compare(track, [hirise])
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, CHECK)
+        self.assertIn("do not match", row.reason)
+
+    def test_a_sheet_registration_that_is_not_a_vehicle_matches_on_job_card_and_customer(self):
+        track = [
+            record(
+                job_card="004895",
+                vehicle="",
+                customer="THANKAMANI",
+                on=date(2026, 9, 2),
+                bill="",
+            )
+        ]
+        hirise = record(
+            source="tally",
+            job_card="004895",
+            vehicle="KL41D5148",
+            customer="THANKAMANI",
+            on=date(2026, 9, 3),
+            bill="KL10000126004300",
+            amount="190.98",
+            labour="100",
+            spares="61.85",
+            voucher_type="Hirise Invoice Service",
+        )
+        result = compare(track, [hirise])
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, ADDED)
+        self.assertEqual(row.vehicle, "KL41D5148")
+        self.assertEqual(row.job_card, "004895")
+        self.assertIn("customer name", row.reason)
+        self.assertNotIn("not on the Tracksheet", row.reason)
+
+    def test_the_same_unreadable_registration_is_only_a_suggestion(self):
+        bill = record(
+            source="tally",
+            job_card="004696",
+            vehicle="",
+            plate_text="KL440P3067",
+            customer="NAJEEM",
+            on=date(2026, 9, 5),
+            bill="KL10000126004381",
+            amount="4,197.98",
+            voucher_type="Hirise Invoice Service",
+        )
+        card = record(
+            job_card="004696",
+            vehicle="",
+            plate_text="KL440P3067",
+            customer="SHIJA KABEER",
+            on=date(2026, 8, 28),
+            branch="Aluva",
+            sheet_row_id=19094,
+        )
+        result = compare([], [bill], suggestion_records=[card])
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, CHECK)
+        self.assertEqual(row.suggest_job_card, "004696")
+        self.assertEqual(row.suggest_vehicle, "KL440P3067")
+        self.assertEqual(row.sheet_row_id, 19094)
+        self.assertIn(
+            "Possible match: JC 004696, KL440P3067, same registration, 8 days apart.",
+            row.reason,
+        )
+        self.assertNotIn("Added", row.mark)
+
+    def test_a_shared_customer_word_matches_when_the_registration_is_not_a_vehicle(self):
+        track = [
+            record(
+                job_card="004869",
+                vehicle="",
+                customer="A RADHAKRISHNAN",
+                on=date(2026, 9, 2),
+            )
+        ]
+        hirise = record(
+            source="tally",
+            job_card="004869",
+            vehicle="KL40T9852",
+            customer="RADHAKRISHNAN",
+            on=date(2026, 9, 4),
+            bill="KL10000126004322",
+            amount="6,001.74",
+            labour="2,454.02",
+            spares="2,454.02",
+            voucher_type="Hirise Invoice Service",
+        )
+        result = compare(track, [hirise])
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, ADDED)
+        self.assertEqual(row.vehicle, "KL40T9852")
+        self.assertIn("customer name", row.reason)
+
+    def test_the_same_job_card_with_a_different_customer_stays_apart(self):
+        track = [
+            record(
+                job_card="004869",
+                vehicle="",
+                customer="SOMEONE ELSE",
+                on=date(2026, 9, 2),
+            )
+        ]
+        hirise = record(
+            source="tally",
+            job_card="004869",
+            vehicle="KL40T9852",
+            customer="RADHAKRISHNAN",
+            on=date(2026, 9, 4),
+            bill="KL10000126004322",
+            amount="6,001.74",
+            voucher_type="Hirise Invoice Service",
+        )
+        result = compare(track, [hirise])
+        reasons = " ".join(outcome.reason for outcome in result.outcomes)
+        self.assertIn("not on the Tracksheet", reasons)
+        self.assertNotIn("customer name", reasons)
+
+    def test_a_blank_tally_vehicle_does_not_take_the_number_without_a_letter(self):
+        track = [record(job_card="005585", vehicle="KL42579", on=date(2026, 9, 21))]
+        hirise = record(
+            source="tally",
+            job_card="005585",
+            vehicle="",
+            on=date(2026, 9, 25),
+            bill="KL10000126005041",
+            voucher_type="Hirise Invoice Service",
+        )
+        result = compare(track, [hirise])
+        row = next(outcome for outcome in result.outcomes if outcome.job_card == "005585")
+        self.assertEqual(row.mark, CHECK)
+        self.assertIn("does not show that same number", row.reason)
+
+    def test_a_bill_with_no_amount_is_a_zero_bill(self):
+        track = [
+            record(
+                job_card="007213",
+                vehicle="KL41A1234",
+                customer="MUHAMMED ASHKHAR N.R",
+                on=date(2026, 11, 9),
+            )
+        ]
+        bill = record(
+            source="tally",
+            job_card="007213",
+            vehicle="",
+            customer="MUHAMMED ASHKHAR N.R",
+            on=date(2026, 11, 9),
+            bill="KL10000126Z00591",
+            amount="0",
+            labour="",
+            spares="",
+            voucher_type="Hirise Invoice Service",
+            items="OTHERS",
+        )
+        result = compare(track, [bill])
+        row = next(outcome for outcome in result.outcomes if "Zero bill" in outcome.reason)
+        self.assertEqual(row.mark, CHECK)
+        self.assertEqual(row.job_card, "007213")
+        self.assertEqual(row.tally_bills, "KL10000126Z00591")
+        self.assertEqual(result.count(ADDED), 0)
+        self.assertIn("KL10000126Z00591", result.vouchers[0].voucher_number)
+
+    def test_an_explicit_zero_total_is_a_zero_bill(self):
+        bill = record(
+            source="tally",
+            job_card="007218",
+            vehicle="KL07AB1234",
+            customer="JAYESH K T",
+            on=date(2026, 11, 9),
+            bill="KL10000126Z00594",
+            amount="0",
+            labour="0",
+            spares="0",
+            voucher_type="Hirise Invoice Service",
+        )
+        result = compare(
+            [record(job_card="007218", vehicle="KL07AB1234", on=date(2026, 11, 9))],
+            [bill],
+        )
+        self.assertEqual(result.count(ADDED), 0)
+        self.assertIn("Zero bill", result.outcomes[0].reason)
+
+    def test_bharat_series_number_matches_when_both_sides_are_the_same(self):
+        track = [
+            record(
+                job_card="005695",
+                vehicle="22BH1231B",
+                customer="RIJO",
+                on=date(2026, 9, 24),
+                bill="",
+                labour="",
+                spares="",
+                status="Received",
+            )
+        ]
+        hirise = record(
+            source="tally",
+            job_card="005695",
+            vehicle="22BH1231B",
+            customer="RIJO RAJAN",
+            on=date(2026, 9, 24),
+            bill="KL10000126005039",
+            amount="4,413.50",
+            voucher_type="Hirise Invoice Service",
+            ledgers=(
+                "RIJO RAJAN 22BH1231B, SERVICE-GST, LABOUR CHARGE, "
+                "Output-SGST 9%, Output-CGST 9%, Output-SGST 9%-Labour, Output-CGST 9%-Labour"
+            ),
+            ledamts="4413.50, 1535.21, 2205.00, 138.18, 138.18, 198.45, 198.45",
+        )
+        result = compare(track, [hirise])
+        row = next(outcome for outcome in result.outcomes if outcome.job_card == "005695")
+        self.assertEqual(row.mark, ADDED)
+        self.assertEqual(row.vehicle, "22BH1231B")
+        self.assertEqual(row.labour, "2,205")
+        self.assertEqual(row.spares, "1,535.21")
+        self.assertEqual(row.amount, "4,413.50")
+        self.assertNotIn("no vehicle", row.reason.lower())
+
+    def test_a_different_bharat_number_stays_apart(self):
+        track = [record(job_card="005695", vehicle="22BH1231B", on=date(2026, 9, 24))]
+        hirise = record(
+            source="tally",
+            job_card="005695",
+            vehicle="22BH1231A",
+            on=date(2026, 9, 24),
+            bill="KL10000126005039",
+            voucher_type="Hirise Invoice Service",
+        )
+        result = compare(track, [hirise])
+        self.assertEqual(result.outcomes[0].mark, CHECK)
+        self.assertIn("do not match", result.outcomes[0].reason)
+
+    def test_service_bill_the_day_after_the_hirise_bill_joins_the_job(self):
+        card_on = date(2026, 9, 25)
+        hirise_on = date(2026, 9, 28)
+        service_on = date(2026, 9, 29)
+        track = [
+            record(
+                job_card="005760",
+                vehicle="KL42X2330",
+                customer="AMAL",
+                on=card_on,
+                bill="",
+                labour="",
+                spares="",
+                status="Received",
+            )
+        ]
+        hirise = record(
+            source="tally",
+            job_card="005760",
+            vehicle="KL42X2330",
+            customer="AMAL",
+            on=hirise_on,
+            bill="KL10000126005131",
+            amount="300",
+            voucher_type="Hirise Invoice Service",
+            ledgers="AMAL - KL 42X 2330, SERVICE-GST, LABOUR CHARGE",
+            ledamts="300, 200, 100",
+        )
+        service = record(
+            source="tally",
+            job_card="",
+            vehicle="KL42X2330",
+            customer="AMAL",
+            on=service_on,
+            bill="HO/SS1416/26-27",
+            amount="50",
+            voucher_type="SERVICE BILL -GST",
+            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
+            ledamts="50, 40",
+        )
+        result = compare(track, [hirise, service])
+        row = next(outcome for outcome in result.outcomes if outcome.job_card == "005760")
+        self.assertEqual(row.mark, ADDED)
+        self.assertEqual(row.labour, "140")
+        self.assertEqual(row.spares, "200")
+        self.assertEqual(row.amount, "350")
+        self.assertFalse(any("could not be joined" in outcome.reason for outcome in result.outcomes))
+
+    def test_service_bill_between_the_job_card_and_the_hirise_bill_joins(self):
+        track = [record(job_card="005760", vehicle="KL42X2330", on=date(2026, 9, 25))]
+        hirise = record(
+            source="tally",
+            job_card="005760",
+            vehicle="KL42X2330",
+            on=date(2026, 9, 28),
+            bill="KL10000126005131",
+            amount="300",
+            voucher_type="Hirise Invoice Service",
+            ledgers="AMAL - KL 42X 2330, SERVICE-GST, LABOUR CHARGE",
+            ledamts="300, 200, 100",
+        )
+        service = record(
+            source="tally",
+            vehicle="KL42X2330",
+            on=date(2026, 9, 27),
+            bill="HO/SS1416/26-27",
+            amount="50",
+            voucher_type="SERVICE BILL -GST",
+            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
+            ledamts="50, 40",
+        )
+        result = compare(track, [hirise, service])
+        row = next(outcome for outcome in result.outcomes if outcome.job_card == "005760")
+        self.assertEqual(row.labour, "140")
+        self.assertEqual(row.amount, "350")
+
+    def test_service_bill_uses_the_job_card_date_from_the_lookback(self):
+        card = record(job_card="005760", vehicle="KL42X2330", on=date(2026, 9, 25))
+        hirise = record(
+            source="tally",
+            job_card="005760",
+            vehicle="KL42X2330",
+            on=date(2026, 9, 28),
+            bill="KL10000126005131",
+            amount="300",
+            voucher_type="Hirise Invoice Service",
+            ledgers="AMAL - KL 42X 2330, SERVICE-GST, LABOUR CHARGE",
+            ledamts="300, 200, 100",
+        )
+        service = record(
+            source="tally",
+            vehicle="KL42X2330",
+            on=date(2026, 9, 29),
+            bill="HO/SS1416/26-27",
+            amount="50",
+            voucher_type="SERVICE BILL -GST",
+            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
+            ledamts="50, 40",
+        )
+        result = compare([], [hirise, service], suggestion_records=[card])
+        row = next(outcome for outcome in result.outcomes if outcome.job_card == "005760")
+        self.assertEqual(row.labour, "140")
+        self.assertEqual(row.amount, "350")
+
+    def test_service_bill_outside_the_job_window_stays_separate(self):
+        track = [record(job_card="005760", vehicle="KL42X2330", on=date(2026, 9, 25))]
+        hirise = record(
+            source="tally",
+            job_card="005760",
+            vehicle="KL42X2330",
+            on=date(2026, 9, 28),
+            bill="KL10000126005131",
+            amount="300",
+            voucher_type="Hirise Invoice Service",
+            ledgers="AMAL - KL 42X 2330, SERVICE-GST, LABOUR CHARGE",
+            ledamts="300, 200, 100",
+        )
+
+        def service_on(day):
+            return record(
+                source="tally",
+                vehicle="KL42X2330",
+                on=day,
+                bill="HO/SS1416/26-27",
+                amount="50",
+                voucher_type="SERVICE BILL -GST",
+                ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
+                ledamts="50, 40",
+            )
+
+        for day in (date(2026, 9, 24), date(2026, 9, 30)):
+            result = compare(track, [hirise, service_on(day)])
+            row = next(outcome for outcome in result.outcomes if outcome.job_card == "005760")
+            self.assertEqual(row.labour, "100", day)
+            self.assertEqual(row.amount, "300", day)
+            loose = [outcome for outcome in result.outcomes if "could not be joined" in outcome.reason]
+            self.assertEqual(len(loose), 1, day)
+
+    def test_two_jobs_covering_one_service_date_leave_it_out(self):
+        track = [
+            record(job_card="005760", vehicle="KL42X2330", on=date(2026, 9, 25)),
+            record(job_card="005800", vehicle="KL42X2330", on=date(2026, 9, 27), row_number=3),
+        ]
+        bills = [
+            record(
+                source="tally",
+                job_card="005760",
+                vehicle="KL42X2330",
+                on=date(2026, 9, 28),
+                bill="KL10000126005131",
+                amount="300",
+                voucher_type="Hirise Invoice Service",
+                ledgers="AMAL - KL 42X 2330, SERVICE-GST, LABOUR CHARGE",
+                ledamts="300, 200, 100",
+            ),
+            record(
+                source="tally",
+                job_card="005800",
+                vehicle="KL42X2330",
+                on=date(2026, 9, 29),
+                bill="KL10000126005180",
+                amount="200",
+                voucher_type="Hirise Invoice Service",
+                ledgers="AMAL - KL 42X 2330, SERVICE-GST, LABOUR CHARGE",
+                ledamts="200, 80, 70",
+                row_number=4,
+            ),
+            record(
+                source="tally",
+                vehicle="KL42X2330",
+                on=date(2026, 9, 29),
+                bill="HO/SS1416/26-27",
+                amount="50",
+                voucher_type="SERVICE BILL -GST",
+                ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
+                ledamts="50, 40",
+            ),
+        ]
+        result = compare(track, bills)
+        by_card = {outcome.job_card: outcome for outcome in result.outcomes}
+        self.assertEqual(by_card["005760"].mark, CHECK)
+        self.assertEqual(by_card["005800"].mark, CHECK)
+        self.assertIn("left out", by_card["005760"].reason)
+        self.assertEqual(by_card["005760"].labour, "100")
+        self.assertEqual(by_card["005800"].labour, "70")
+        self.assertFalse(any("could not be joined" in outcome.reason for outcome in result.outcomes))
+
     def test_two_hirise_bills_on_one_day_leave_the_service_bill_out(self):
         day = date(2026, 11, 13)
         track = [
@@ -1028,7 +1523,7 @@ class SuppliedTracksheetTests(unittest.TestCase):
         self.assertEqual(result.count(ADDED), 0)
         self.assertEqual(result.count(REMOVED), 0)
         self.assertGreaterEqual(result.count(CHECK), 32)
-        self.assertEqual(result.uncovered_rows, 1057)
+        self.assertEqual(result.uncovered_rows, 1060)
 
 
 if __name__ == "__main__":

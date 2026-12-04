@@ -1,6 +1,6 @@
 from compare.engine import compare
 from compare.load import load_tally, load_tracksheet
-from compare.normalize import as_date
+from compare.normalize import as_date, vehicle_key
 
 ALL_BRANCHES = "All branches"
 
@@ -27,12 +27,16 @@ def merge_tracksheet_for_tally_jcs(track_records, tally_records, branch, fetch_b
     not already in the date-window Tracksheet pull, fetch that JC from the site
     (any date) and keep branch-matching rows.
     """
-    have = {(record.job_card, record.vehicle) for record in track_records if record.job_card and record.vehicle}
+    have = {
+        (record.job_card, vehicle_key(record.vehicle))
+        for record in track_records
+        if record.job_card and record.vehicle
+    }
     needed = sorted(
         {
             record.job_card
             for record in tally_records
-            if record.job_card and (record.job_card, record.vehicle) not in have
+            if record.job_card and (record.job_card, vehicle_key(record.vehicle)) not in have
         }
     )
     if not needed:
@@ -47,7 +51,7 @@ def merge_tracksheet_for_tally_jcs(track_records, tally_records, branch, fetch_b
         if branch_name and branch_name != ALL_BRANCHES and record.branch:
             if record.branch.lower() != branch_name.lower():
                 continue
-        key = (record.job_card, record.vehicle)
+        key = (record.job_card, vehicle_key(record.vehicle))
         if key in have:
             continue
         merged.append(record)

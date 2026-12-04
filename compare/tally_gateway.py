@@ -13,10 +13,13 @@ from compare.normalize import (
     as_text,
     bill_number,
     financial_year,
+    financial_year_from_order,
     is_hirise_invoice_service,
     is_service_bill,
     job_card,
+    loose_plate,
     vehicle_cell,
+    vehicle_in_narration,
     vehicle_in_text,
 )
 from compare.records import Record
@@ -419,7 +422,11 @@ def _vouchers_from_xml(text, allowed=None):
         reference = _child(node, "REFERENCE")
         party = _child(node, "PARTYLEDGERNAME")
         narration = _child(node, "NARRATION")
-        vehicle = vehicle_in_text(party) or vehicle_in_text(narration) or vehicle_in_text(reference)
+        vehicle = (
+            vehicle_in_text(party)
+            or vehicle_in_narration(narration)
+            or vehicle_in_narration(reference)
+        )
         if not vehicle:
             vehicle = vehicle_cell(party)
         records.append(
@@ -427,9 +434,12 @@ def _vouchers_from_xml(text, allowed=None):
                 source="tally",
                 branch="",
                 on=on,
-                financial_year=financial_year(on),
-                job_card=job_card(narration) or job_card(reference),
-                vehicle=vehicle,
+                financial_year=financial_year_from_order(narration)
+                or financial_year_from_order(reference)
+                or financial_year(on),
+        job_card=job_card(narration) or job_card(reference),
+        vehicle=vehicle,
+        plate_text="" if vehicle else (loose_plate(party) or loose_plate(narration) or loose_plate(reference)),
                 customer=as_text(party).split("-")[0].strip(),
                 bill=bill_number(_child(node, "VOUCHERNUMBER")),
                 amount=_amount(_child(node, "AMOUNT")),
@@ -447,7 +457,7 @@ def _record_from_bill(node, index):
     party = _child(node, "PARTY")
     narration = _child(node, "NARR")
     on = as_date(_child(node, "DATE"))
-    vehicle = vehicle_in_text(party) or vehicle_in_text(narration)
+    vehicle = vehicle_in_text(party) or vehicle_in_narration(narration)
     if not vehicle:
         vehicle = vehicle_cell(party)
     items = _items_from_bill(node)
@@ -460,14 +470,16 @@ def _record_from_bill(node, index):
         source="tally",
         branch="",
         on=on,
-        financial_year=financial_year(on),
+        financial_year=financial_year_from_order(narration) or financial_year(on),
         job_card=job_card(narration),
         vehicle=vehicle,
+        plate_text="" if vehicle else (loose_plate(party) or loose_plate(narration)),
         customer=as_text(party).split("-")[0].strip(),
         bill=bill_number(_child(node, "VCHNO")),
         amount=classified.get("grand_total")
         or classified["labour"]
-        or classified["spares"],
+        or classified["spares"]
+        or "0",
         voucher_type=voucher_type,
         status="",
         service=voucher_type,

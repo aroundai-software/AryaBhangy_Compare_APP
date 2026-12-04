@@ -251,11 +251,25 @@ class _VoucherTypes extends StatelessWidget {
             style: const TextStyle(fontSize: 12, color: tsMuted, height: 1.35),
           ),
           const SizedBox(height: 6),
-          for (final name in savedNames)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: Text(name, style: const TextStyle(color: tsInk, height: 1.35)),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final name in savedNames)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: tsBg,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: tsLine),
+                  ),
+                  child: Text(
+                    name,
+                    style: const TextStyle(color: tsInk, fontSize: 12, height: 1.2),
+                  ),
+                ),
+            ],
+          ),
         ],
       ],
     );

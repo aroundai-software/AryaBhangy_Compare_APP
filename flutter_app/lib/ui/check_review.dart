@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/compare_models.dart';
+import 'copyable.dart';
 import 'theme.dart';
 
 const checkCauseAll = 'All';
@@ -15,11 +16,15 @@ const checkCauseOrder = <String>[
   'Duplicate on the Tracksheet',
   'Job Card incomplete',
   'Tally bill incomplete',
+  'Zero bill',
   'Other',
 ];
 
 String checkCause(String reason) {
   final text = reason.toLowerCase();
+  if (text.contains('zero bill')) {
+    return 'Zero bill';
+  }
   if (text.contains('totals differ')) {
     return 'Total differs';
   }
@@ -68,8 +73,16 @@ String checkCause(String reason) {
 
 /// Write can update a job card that is already on the Tracksheet.
 /// A Tally bill with no Tracksheet row cannot be written.
-bool checkRowWriteEnabled(String reason) =>
-    checkCause(reason) != 'In Tally, not on the Tracksheet';
+bool checkRowWriteEnabled(String reason) {
+  final cause = checkCause(reason);
+  if (cause == 'Zero bill' || cause == 'Job Card incomplete') {
+    return false;
+  }
+  if (reason.contains('Possible match:')) {
+    return true;
+  }
+  return checkCause(reason) != 'In Tally, not on the Tracksheet';
+}
 
 /// Shorter wording for remarks already saved with the old sentences.
 String plainRemark(
@@ -108,12 +121,15 @@ String plainRemark(
       r'Service bill (.+?) on (.+?) for (.+?) was not added to a job\.',
     ).firstMatch(raw);
     if (service != null) {
-      return 'Service bill ${service.group(1)} on ${service.group(2)} for ${service.group(3)} could not be joined to one job. There was no single Hirise bill for this vehicle on that day. Nothing was written.';
+      return 'Service bill ${service.group(1)} on ${service.group(2)} for ${service.group(3)} could not be joined to one job. A service bill joins a job when its date falls between the job card date and the day after the Hirise bill. Nothing was written.';
     }
   }
 
-  if (raw.contains('not on the tracksheet')) {
-    return 'This bill is in Tally, but it is not on the Tracksheet. Check it before adding a job card.';
+  if (raw.toLowerCase().contains('not on the tracksheet')) {
+    final hint = RegExp(r'Possible match: .+?\.').firstMatch(raw);
+    final line = hint == null ? '' : '\n${hint.group(0)}';
+    return 'This bill is in Tally, but it is not on the Tracksheet. '
+        'Check it before adding a job card.$line';
   }
 
   if (raw.contains('missing on the tracksheet') ||
@@ -338,7 +354,11 @@ class CheckComparePanel extends StatelessWidget {
                     foregroundColor: tsGreen,
                     visualDensity: VisualDensity.compact,
                   ),
-                  child: const Text('Write this card'),
+                  child: Text(
+                    row.suggestJobCard.isEmpty
+                        ? 'Write this card'
+                        : 'Write to this card',
+                  ),
                 ),
             ],
           ),
@@ -353,7 +373,7 @@ class CheckComparePanel extends StatelessWidget {
                     _Line('Job card', row.jobCard),
                     _Line('Vehicle', row.vehicle),
                     _Line('Customer', row.customer),
-                    _Line('Date', row.when),
+                    _Line('JC date', row.sheetWhen.trim().isNotEmpty ? row.sheetWhen : row.when),
                     _Line('Bill #', row.trackBill),
                     _Line('Status', row.status),
                   ],
@@ -365,6 +385,7 @@ class CheckComparePanel extends StatelessWidget {
                   title: 'Tally bill',
                   lines: [
                     _Line('Bill', row.tallyBills),
+                    if (row.tallyWhen.trim().isNotEmpty) _Line('Bill date', row.tallyWhen),
                     _Line('Labour', row.labour),
                     _Line('Spares', row.spares),
                     _Line('Total', row.amount),
@@ -456,6 +477,18 @@ class _CheckWorkbenchState extends State<CheckWorkbench> {
   Widget build(BuildContext context) {
     final visible = _visible;
     final selected = _selected(visible);
+    return SelectionContainer.disabled(
+      child: NotificationListener<ScrollStartNotification>(
+        onNotification: (_) {
+          hideCellCopyMenu();
+          return false;
+        },
+        child: _layout(visible, selected),
+      ),
+    );
+  }
+
+  Widget _layout(List<OutcomeRow> visible, OutcomeRow? selected) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -618,61 +651,153 @@ class _CauseGroup extends StatelessWidget {
                 child: Material(
                   color: rowKey(row) == selectedKey ? tsGreenSoft : tsWhite,
                   borderRadius: BorderRadius.circular(8),
-                  child: InkWell(
-                    onTap: () => onSelect(row),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: rowKey(row) == selectedKey ? tsGreen : tsLine,
+                  child: CopyOnRightClick(
+                    copyText: row.jobCard.ifEmpty(row.vehicle).trim(),
+                    child: InkWell(
+                      onTap: () => onSelect(row),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: rowKey(row) == selectedKey ? tsGreen : tsLine,
+                          ),
                         ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _CardTitle(
+                                    row: row,
+                                    onTap: () => onSelect(row),
+                                  ),
+                                ),
+                                if (isWritten(row))
+                                  const Text(
+                                    'Written',
+                                    style: TextStyle(
+                                      color: tsGreen,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (row.customer.isNotEmpty)
+                              Copyable(
+                                copyText: row.customer,
+                                onTap: () => onSelect(row),
                                 child: Text(
-                                  [
-                                    if (row.jobCard.isNotEmpty) row.jobCard,
-                                    if (row.vehicle.isNotEmpty) row.vehicle,
-                                  ].join('  ·  ').ifEmpty('No job card'),
+                                  row.customer,
+                                  maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
+                                    color: tsMuted,
+                                    fontSize: 11,
                                   ),
                                 ),
                               ),
-                              if (isWritten(row))
-                                const Text(
-                                  'Written',
-                                  style: TextStyle(
-                                    color: tsGreen,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          if (row.customer.isNotEmpty)
-                            Text(
-                              row.customer,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: tsMuted, fontSize: 11),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
         ],
+      ),
+    );
+  }
+}
+
+/// JC and vehicle on one line. Each part copies only its own value.
+class _CardTitle extends StatelessWidget {
+  const _CardTitle({required this.row, required this.onTap});
+
+  final OutcomeRow row;
+  final VoidCallback onTap;
+
+  static const _style = TextStyle(fontSize: 12, fontWeight: FontWeight.w700);
+
+  Widget _part(String value) => Flexible(
+        child: Copyable(
+          copyText: value,
+          onTap: onTap,
+          child: Text(value, overflow: TextOverflow.ellipsis, style: _style),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final jobCard = row.jobCard.trim();
+    final vehicle = row.vehicle.trim();
+    if (jobCard.isEmpty && vehicle.isEmpty) {
+      return const Text('No job card', style: _style);
+    }
+    return Row(
+      children: [
+        if (jobCard.isNotEmpty) _part(jobCard),
+        if (jobCard.isNotEmpty && vehicle.isNotEmpty)
+          const Text('  ·  ', style: _style),
+        if (vehicle.isNotEmpty) _part(vehicle),
+      ],
+    );
+  }
+}
+
+/// A field value whose label is left out of the copy.
+class _Labelled extends StatelessWidget {
+  const _Labelled({
+    required this.label,
+    required this.value,
+    required this.style,
+  });
+
+  final String label;
+  final String value;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    return Copyable(
+      copyText: value,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SelectionContainer.disabled(child: Text(label, style: style)),
+          Flexible(child: Text(value, style: style)),
+        ],
+      ),
+    );
+  }
+}
+
+/// A small grey section heading. A right-click copies [copyText].
+class _Heading extends StatelessWidget {
+  const _Heading(this.label, {this.copyText});
+
+  final String label;
+  final String? copyText;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Copyable(
+        copyText: copyText ?? label,
+        child: Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: tsMuted,
+            letterSpacing: 0.4,
+          ),
+        ),
       ),
     );
   }
@@ -693,6 +818,22 @@ class _Inspector extends StatelessWidget {
   final bool canWrite;
   final VoidCallback? onWrite;
 
+  static const _titleStyle = TextStyle(
+    fontSize: 18,
+    fontWeight: FontWeight.w700,
+    color: tsInk,
+  );
+  static const _metaStyle = TextStyle(color: tsMuted, fontSize: 12);
+
+  static String _voucherLine(VoucherRowView voucher) => [
+        voucher.voucherNumber,
+        voucher.when,
+        if (voucher.labour.isNotEmpty) 'Labour ${voucher.labour}',
+        if (voucher.spares.isNotEmpty) 'Spares ${voucher.spares}',
+        if (voucher.vas.isNotEmpty) 'VAS ${voucher.vas}',
+        if (voucher.note.isNotEmpty) voucher.note,
+      ].where((part) => part.isNotEmpty).join('   ·   ');
+
   @override
   Widget build(BuildContext context) {
     final related = vouchers.where((voucher) {
@@ -708,6 +849,13 @@ class _Inspector extends StatelessWidget {
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)
         .toList();
+    final remark = row.reason.isEmpty
+        ? 'This row needs a manual check.'
+        : plainRemark(
+            row.reason,
+            jobCard: row.jobCard,
+            vehicle: row.vehicle,
+          );
     return Column(
       children: [
         Expanded(
@@ -719,17 +867,17 @@ class _Inspector extends StatelessWidget {
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(
-                    row.jobCard.isEmpty ? 'No job card' : 'JC ${row.jobCard}',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: tsInk,
+                  if (row.jobCard.isEmpty)
+                    const Text('No job card', style: _titleStyle)
+                  else
+                    _Labelled(
+                      label: 'JC ',
+                      value: row.jobCard,
+                      style: _titleStyle,
                     ),
-                  ),
                   if (vehicleMismatch(row.reason) case (final sheet, final tally)) ...[
-                    _Pill('Tracksheet $sheet'),
-                    _Pill('Tally $tally'),
+                    _Pill('Tracksheet $sheet', copyText: sheet),
+                    _Pill('Tally $tally', copyText: tally),
                   ] else if (row.vehicle.isNotEmpty)
                     _Pill(row.vehicle),
                   if (row.status.isNotEmpty) _Pill(row.status),
@@ -741,103 +889,93 @@ class _Inspector extends StatelessWidget {
               if (row.customer.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    row.customer,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Copyable(
+                      copyText: row.customer,
+                      child: Text(
+                        row.customer,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
                   ),
                 ),
               Padding(
                 padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  [
-                    if (row.model.isNotEmpty) 'Model: ${row.model}',
-                    if (row.adviser.isNotEmpty) 'Adviser: ${row.adviser}',
-                    if (row.technician.isNotEmpty) 'Tech: ${row.technician}',
-                  ].join('   ·   '),
-                  style: const TextStyle(color: tsMuted, fontSize: 12),
+                child: Wrap(
+                  children: [
+                    for (final (index, (label, value)) in [
+                      if (row.model.isNotEmpty) ('Model: ', row.model),
+                      if (row.adviser.isNotEmpty) ('Adviser: ', row.adviser),
+                      if (row.technician.isNotEmpty) ('Tech: ', row.technician),
+                    ].indexed) ...[
+                      if (index > 0) const Text('   ·   ', style: _metaStyle),
+                      _Labelled(label: label, value: value, style: _metaStyle),
+                    ],
+                  ],
                 ),
               ),
               const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: tsCheckBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFFDE68A)),
-                ),
-                child: Text(
-                  row.reason.isEmpty
-                      ? 'This row needs a manual check.'
-                      : plainRemark(
-                          row.reason,
-                          jobCard: row.jobCard,
-                          vehicle: row.vehicle,
-                        ),
-                  style: const TextStyle(fontSize: 13, height: 1.35, color: tsInk),
+              Copyable(
+                copyText: remark,
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: tsCheckBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFDE68A)),
+                  ),
+                  child: Text(
+                    remark,
+                    style: const TextStyle(fontSize: 13, height: 1.35, color: tsInk),
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
-              const Text(
-                'TRACKSHEET AND TALLY',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: tsMuted,
-                  letterSpacing: 0.4,
-                ),
-              ),
+              const _Heading('TRACKSHEET AND TALLY'),
               const SizedBox(height: 6),
               _DiffTable(row: row, tallyDate: _billDate(row, related)),
               if (related.isNotEmpty) ...[
                 const SizedBox(height: 14),
-                Text(
+                _Heading(
                   'TALLY VOUCHERS (${related.length})',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: tsMuted,
-                    letterSpacing: 0.4,
-                  ),
+                  copyText: related.map(_voucherLine).join('\n'),
                 ),
                 const SizedBox(height: 6),
                 for (final voucher in related)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
-                    child: Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: tsBg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: tsLine),
-                      ),
-                      child: Text(
-                        [
-                          voucher.voucherNumber,
-                          voucher.when,
-                          if (voucher.labour.isNotEmpty) 'Labour ${voucher.labour}',
-                          if (voucher.spares.isNotEmpty) 'Spares ${voucher.spares}',
-                          if (voucher.vas.isNotEmpty) 'VAS ${voucher.vas}',
-                          if (voucher.note.isNotEmpty) voucher.note,
-                        ].where((part) => part.isNotEmpty).join('   ·   '),
-                        style: const TextStyle(fontSize: 12, height: 1.35),
+                    child: Copyable(
+                      copyText: _voucherLine(voucher),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: tsBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: tsLine),
+                        ),
+                        child: Text(
+                          _voucherLine(voucher),
+                          style: const TextStyle(fontSize: 12, height: 1.35),
+                        ),
                       ),
                     ),
                   ),
               ],
               if (items.isNotEmpty) ...[
                 const SizedBox(height: 6),
-                Text(
-                  'ITEMS (${items.length})',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: tsMuted,
-                    letterSpacing: 0.4,
-                  ),
-                ),
+                _Heading('ITEMS (${items.length})', copyText: items.join('\n')),
                 const SizedBox(height: 6),
                 for (final item in items)
-                  Text(item, style: const TextStyle(fontSize: 12)),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Copyable(
+                      copyText: item,
+                      child: Text(item, style: const TextStyle(fontSize: 12)),
+                    ),
+                  ),
               ],
             ],
           ),
@@ -864,7 +1002,11 @@ class _Inspector extends StatelessWidget {
                     foreground: tsWhite,
                   ),
                   icon: const Icon(Icons.save_outlined, size: 18),
-                  label: const Text('Write Tally values to Tracksheet'),
+                  label: Text(
+                    row.suggestJobCard.isEmpty
+                        ? 'Write Tally values to Tracksheet'
+                        : 'Write to this card',
+                  ),
                 )
               else
                 const Text(
@@ -905,7 +1047,7 @@ class _DiffTable extends StatelessWidget {
       if (vehicleMismatch(row.reason) case (final sheet, final tally))
         ('Vehicle', sheet, tally),
       ('Bill #', _dash(_sheetBill()), _dash(row.tallyBills)),
-      ('Date', _dash(_sheetDate()), _dash(tallyDate)),
+      ('JC date\nBill date', _dash(_sheetDate()), _dash(tallyDate)),
       ('Labour', _dash(_sheetMoney(row.sheetLabour)), _dash(_tallyMoney(row.tallyLabour, row.labour))),
       ('Spares', _dash(_sheetMoney(row.sheetSpares)), _dash(_tallyMoney(row.tallySpares, row.spares))),
       ('Total', _dash(_sheetMoney(row.sheetTotal)), _dash(_tallyMoney(row.tallyTotal, row.amount))),
@@ -959,14 +1101,17 @@ class _Cell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: head ? FontWeight.w700 : FontWeight.w500,
-          color: head ? tsMuted : tsInk,
+    return Copyable(
+      copyText: text == '—' ? '' : text,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: head ? FontWeight.w700 : FontWeight.w500,
+            color: head ? tsMuted : tsInk,
+          ),
         ),
       ),
     );
@@ -974,13 +1119,20 @@ class _Cell extends StatelessWidget {
 }
 
 class _Pill extends StatelessWidget {
-  const _Pill(this.text, {this.filled = false});
+  const _Pill(this.text, {this.filled = false, this.copyText});
 
   final String text;
   final bool filled;
 
+  /// Copied by a right-click. Defaults to [text].
+  final String? copyText;
+
   @override
   Widget build(BuildContext context) {
+    return Copyable(copyText: copyText ?? text, child: _box());
+  }
+
+  Widget _box() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(

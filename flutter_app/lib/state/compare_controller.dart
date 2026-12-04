@@ -353,7 +353,12 @@ class CompareController extends ChangeNotifier {
       return;
     }
     if (!checkRowWriteEnabled(row.reason)) {
-      lastError = 'JC ${row.jobCard} is not on the Tracksheet. Nothing was written.';
+      lastError = switch (checkCause(row.reason)) {
+        'Zero bill' => 'JC ${row.jobCard} is a zero bill. Nothing was written.',
+        'Job Card incomplete' =>
+          'JC ${row.jobCard} has no Tally bill. Nothing was written.',
+        _ => 'JC ${row.jobCard} is not on the Tracksheet. Nothing was written.',
+      };
       writeStatus = lastError!;
       status = lastError!;
       notifyListeners();
@@ -400,12 +405,15 @@ class CompareController extends ChangeNotifier {
     writing = true;
     writtenFor = runId ?? lastHistoryRunId ?? 'latest';
     lastError = null;
+    final targetCard = rows.first.suggestJobCard.isNotEmpty
+        ? rows.first.suggestJobCard
+        : rows.first.jobCard;
     writeStatus = bulk
         ? 'Writing ${rows.length} job cards to the Tracksheet…'
-        : 'Writing JC ${rows.first.jobCard} to the Tracksheet…';
+        : 'Writing JC $targetCard to the Tracksheet…';
     status = bulk
         ? 'Writing ${rows.length} job cards to the Tracksheet…'
-        : 'Writing JC ${rows.first.jobCard} to the Tracksheet…';
+        : 'Writing JC $targetCard to the Tracksheet…';
     notifyListeners();
     _bridge.send({
       'cmd': 'tracksheet.write',
@@ -415,8 +423,12 @@ class CompareController extends ChangeNotifier {
         for (final row in rows)
           {
             'key': _writeKey(row),
-            'job_card': row.jobCard,
-            'vehicle': row.vehicle,
+            'job_card': row.suggestJobCard.isNotEmpty
+                ? row.suggestJobCard
+                : row.jobCard,
+            'vehicle': row.suggestVehicle.isNotEmpty
+                ? row.suggestVehicle
+                : row.vehicle,
             'reason': row.reason,
             'tally_bills': row.tallyBills,
             'bill': row.trackBill,
@@ -696,7 +708,7 @@ class CompareController extends ChangeNotifier {
               'Extra JC ${jc}s · Match ${cmp}s).';
         }
         status =
-            '$statusAdded ${view.added} · '
+            '$statusAddedLabel ${view.added} · '
             '$statusRemoved ${view.removed} · $statusCheck ${view.check} · '
             '$statusKeep ${view.keep} · Vouchers ${view.voucherRows}. '
             'The Tracksheet is not changed until you write.'

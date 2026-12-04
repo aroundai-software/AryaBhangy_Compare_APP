@@ -23,6 +23,7 @@ from compare.engine import (
     ONE_MATCH,
     REMOVED,
     compare,
+    NEAR_MATCH_DAYS,
 )
 from compare.normalize import as_date, bill_compare_key, format_date, is_hirise_invoice_service
 from compare.records import Outcome, VoucherRow
@@ -276,7 +277,13 @@ class Worker:
             return
         self._busy = True
         started = time.perf_counter()
-        phase = {"tracksheet_s": 0.0, "tally_s": 0.0, "extra_jc_s": 0.0, "compare_s": 0.0}
+        phase = {
+            "tracksheet_s": 0.0,
+            "tally_s": 0.0,
+            "extra_jc_s": 0.0,
+            "earlier_s": 0.0,
+            "compare_s": 0.0,
+        }
         try:
             name = current_company()
             self._last_company_name = name
@@ -364,11 +371,41 @@ class Worker:
             phase["extra_jc_s"] = round(time.perf_counter() - t0, 2)
 
             t0 = time.perf_counter()
+            suggestion_records = []
+            lookback_end = start - timedelta(days=1)
+            lookback_start = start - timedelta(days=NEAR_MATCH_DAYS)
+            if lookback_start <= lookback_end:
+                seen_earlier = 0
+                for chunk_start, chunk_end in date_slices(lookback_start, lookback_end):
+                    def earlier_progress(day, count, base=seen_earlier):
+                        self.emit(
+                            {
+                                "event": "progress",
+                                "source": "Tracksheet",
+                                "day": day.isoformat(),
+                                "label": "Earlier cards",
+                                "count": base + count,
+                                "elapsed_s": round(time.perf_counter() - started, 1),
+                            }
+                        )
+
+                    chunk = job_cards(chunk_start, chunk_end, progress=earlier_progress)
+                    seen_earlier += len(chunk)
+                    suggestion_records.extend(chunk)
+                suggestion_records = filter_records(
+                    suggestion_records, lookback_start, lookback_end, used or branch
+                )
+            phase["earlier_s"] = round(time.perf_counter() - t0, 2)
+
+            t0 = time.perf_counter()
             service_types = [
                 name for name in voucher_types if not is_hirise_invoice_service(name)
             ]
             result = compare(
-                track_records, tally_records, service_types=service_types
+                track_records,
+                tally_records,
+                service_types=service_types,
+                suggestion_records=suggestion_records,
             )
             phase["compare_s"] = round(time.perf_counter() - t0, 2)
             total_s = round(time.perf_counter() - started, 2)
@@ -379,6 +416,7 @@ class Worker:
                 f"tracksheet={phase['tracksheet_s']}s "
                 f"tally={phase['tally_s']}s "
                 f"extra_jc={phase['extra_jc_s']}s "
+                f"earlier={phase['earlier_s']}s "
                 f"compare={phase['compare_s']}s "
                 f"total={total_s}s "
                 f"track_rows={result.track_rows} tally_rows={result.tally_rows}",
@@ -591,6 +629,8 @@ def _outcome_row(outcome):
         "sheet_vas": outcome.sheet_vas,
         "sheet_when": outcome.sheet_when,
         "sheet_row_id": outcome.sheet_row_id,
+        "suggest_job_card": outcome.suggest_job_card,
+        "suggest_vehicle": outcome.suggest_vehicle,
     }
 
 
@@ -648,6 +688,8 @@ def _outcome_from_dict(data):
         sheet_vas=str(data.get("sheet_vas") or ""),
         sheet_when=str(data.get("sheet_when") or ""),
         sheet_row_id=_sheet_row_id(data.get("sheet_row_id")),
+        suggest_job_card=str(data.get("suggest_job_card") or ""),
+        suggest_vehicle=str(data.get("suggest_vehicle") or ""),
     )
 
 

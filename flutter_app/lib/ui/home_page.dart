@@ -294,57 +294,20 @@ class _CompareAftermath extends StatelessWidget {
                         child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(child: _KpiCard(
-                            title: 'Added to track',
-                            count: result.added,
-                            note: 'Matched job card and vehicle. Ready to write.',
-                            accent: const Color(0xFF047857),
-                            background: const Color(0xFFECFDF5),
-                            border: const Color(0xFFA7F3D0),
-                            onTap: () => open(statusAdded),
-                          )),
-                          const SizedBox(width: 12),
-                          Expanded(child: _KpiCard(
-                            title: 'Check manually',
-                            count: result.check,
-                            note: partial == 0
-                                ? 'Open the side-by-side review.'
-                                : '$partial partial matches',
-                            extra: checks.isEmpty
-                                ? null
-                                : '$reviewed/${checks.length} written',
-                            accent: const Color(0xFF92400E),
-                            background: const Color(0xFFFFFBEB),
-                            border: const Color(0xFFFBBF24),
-                            emphasize: true,
-                            onTap: () => open(statusCheck),
-                          )),
-                          const SizedBox(width: 12),
-                          Expanded(child: _KpiCard(
-                            title: 'Removed from sheet',
-                            count: result.removed,
-                            note: 'Provisional. Nothing is deleted.',
-                            accent: const Color(0xFF9F1239),
-                            background: const Color(0xFFFFF1F2),
-                            border: const Color(0xFFFECDD3),
-                            onTap: () => open(statusRemoved),
-                          )),
-                          const SizedBox(width: 12),
-                          Expanded(child: _KpiCard(
-                            title: 'No change',
-                            count: result.keep,
-                            note: 'Bill #, Labour, Spares, Total, VAS, and Items already match.',
-                            accent: const Color(0xFF334155),
-                            background: const Color(0xFFF8FAFC),
-                            border: const Color(0xFFE2E8F0),
-                            onTap: () => open(statusKeep),
-                          )),
+                          for (final card in _summaryCards(
+                            result: result,
+                            partial: partial,
+                            reviewed: reviewed,
+                            checks: checks.length,
+                            open: open,
+                          ))
+                            card,
                         ],
                         ),
                       ),
                       const SizedBox(height: 18),
-                      const Text(
-                        'Write all saves Bill #, Labour, Spares, Total, VAS, and Items for Added to track. No change is already the same, so it is left as it is.',
+                      Text(
+                        'Write all saves Bill #, Labour, Spares, Total, VAS, and Items for $statusAddedLabel. No change is already the same, so it is left as it is.',
                         style: TextStyle(color: tsMuted, fontSize: 12, height: 1.35),
                       ),
                       if (controller.writeBlockedNote.isNotEmpty)
@@ -477,6 +440,66 @@ class _Meta extends StatelessWidget {
       ],
     );
   }
+}
+
+List<Widget> _summaryCards({
+  required CompareResultView result,
+  required int partial,
+  required int reviewed,
+  required int checks,
+  required void Function(String mark) open,
+}) {
+  final cards = <Widget>[
+    _KpiCard(
+      title: statusAddedLabel,
+      count: result.added,
+      note: 'Matched job card and vehicle. Ready to write.',
+      accent: const Color(0xFF047857),
+      background: const Color(0xFFECFDF5),
+      border: const Color(0xFFA7F3D0),
+      onTap: () => open(statusAdded),
+    ),
+    _KpiCard(
+      title: 'Check manually',
+      count: result.check,
+      note: partial == 0
+          ? 'Open the side-by-side review.'
+          : '$partial partial matches',
+      extra: checks == 0 ? null : '$reviewed/$checks written',
+      accent: const Color(0xFF92400E),
+      background: const Color(0xFFFFFBEB),
+      border: const Color(0xFFFBBF24),
+      emphasize: true,
+      onTap: () => open(statusCheck),
+    ),
+    if (result.removed > 0)
+      _KpiCard(
+        title: 'Removed from sheet',
+        count: result.removed,
+        note: 'Provisional. Nothing is deleted.',
+        accent: const Color(0xFF9F1239),
+        background: const Color(0xFFFFF1F2),
+        border: const Color(0xFFFECDD3),
+        onTap: () => open(statusRemoved),
+      ),
+    _KpiCard(
+      title: 'No change',
+      count: result.keep,
+      note: 'Bill #, Labour, Spares, Total, VAS, and Items already match.',
+      accent: const Color(0xFF334155),
+      background: const Color(0xFFF8FAFC),
+      border: const Color(0xFFE2E8F0),
+      onTap: () => open(statusKeep),
+    ),
+  ];
+  final row = <Widget>[];
+  for (var i = 0; i < cards.length; i++) {
+    if (i > 0) {
+      row.add(const SizedBox(width: 12));
+    }
+    row.add(Expanded(child: cards[i]));
+  }
+  return row;
 }
 
 class _KpiCard extends StatelessWidget {

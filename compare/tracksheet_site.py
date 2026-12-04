@@ -14,7 +14,16 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 
-from compare.normalize import as_date, as_text, bill_number, financial_year, format_amount, job_card, vehicle_cell
+from compare.normalize import (
+    as_date,
+    as_text,
+    bill_number,
+    financial_year,
+    format_amount,
+    job_card,
+    loose_plate,
+    vehicle_cell,
+)
 from compare.records import Record
 
 LIVE_SITE = "https://track.aryabhangymotors.com"
@@ -463,13 +472,16 @@ def _get(path, token, timeout, attempts=3):
 
 def _record(row, number):
     on = as_date(row.get("Date"))
+    registration = row.get("Registration")
+    vehicle = vehicle_cell(registration)
     return Record(
         source="tracksheet",
         branch=_choice(row.get("Branch")),
         on=on,
         financial_year=financial_year(on),
         job_card=job_card(row.get("JC Number")),
-        vehicle=vehicle_cell(row.get("Registration")),
+        vehicle=vehicle,
+        plate_text="" if vehicle else loose_plate(registration),
         customer=as_text(row.get("Customer Name")),
         bill=bill_number(row.get("Bill Number")),
         amount=format_amount(row.get("Bill Amount")),

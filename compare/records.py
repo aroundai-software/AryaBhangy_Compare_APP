@@ -29,6 +29,7 @@ class Record:
     ledgers: str = ""
     ledamts: str = ""
     sheet_row_id: int = 0
+    plate_text: str = ""
 
 
 @dataclass
@@ -68,6 +69,8 @@ class Outcome:
     sheet_vas: str = ""
     sheet_when: str = ""
     sheet_row_id: int = 0
+    suggest_job_card: str = ""
+    suggest_vehicle: str = ""
     details: list = field(default_factory=list)
 
 

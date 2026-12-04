@@ -1052,7 +1052,7 @@ class _HistoryTableState extends State<_HistoryTable> {
                         DataColumn(label: Text('Run date')),
                         DataColumn(label: Text('Branch and company')),
                         DataColumn(label: Text('Period')),
-                        DataColumn(label: Text('Added'), numeric: true),
+                        DataColumn(label: Text('Add'), numeric: true),
                         DataColumn(label: Text('Check manually'), numeric: true),
                         DataColumn(label: Text('Removed'), numeric: true),
                         DataColumn(label: Text('No change'), numeric: true),
@@ -1169,8 +1169,9 @@ class _HistoryCard extends StatelessWidget {
                 spacing: 10,
                 runSpacing: 6,
                 children: [
-                  _CountChip(label: statusAdded, value: summary.added, color: tsGreen),
-                  _CountChip(label: statusRemoved, value: summary.removed, color: tsRed),
+                  _CountChip(label: statusAddedLabel, value: summary.added, color: tsGreen),
+                  if (summary.removed > 0)
+                    _CountChip(label: statusRemoved, value: summary.removed, color: tsRed),
                   _CountChip(label: statusCheck, value: summary.check, color: tsAmber),
                   _CountChip(label: statusKeep, value: summary.keep, color: tsMuted),
                   _CountChip(
@@ -1619,7 +1620,7 @@ class _DetailTabs extends StatelessWidget {
   Widget build(BuildContext context) {
     final tabs = <(String, int)>[
       (statusAdded, added),
-      (statusRemoved, removed),
+      if (removed > 0) (statusRemoved, removed),
       (statusCheck, check),
       (statusKeep, keep),
     ];
@@ -1631,7 +1632,7 @@ class _DetailTabs extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: ChoiceChip(
-                label: Text('${tab.$1}  ${tab.$2}'),
+                label: Text('${markLabel(tab.$1)}  ${tab.$2}'),
                 selected: selected == tab.$1,
                 onSelected: (_) => onSelect(tab.$1),
                 selectedColor: tsGreenSoft,
