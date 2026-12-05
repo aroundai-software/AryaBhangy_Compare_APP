@@ -2,6 +2,7 @@ import unittest
 
 from compare.money import (
     classify_voucher,
+    decide_vas,
     ledger_fill_parts,
     money_matches,
     split_amount_list,
@@ -30,7 +31,7 @@ class MoneyTests(unittest.TestCase):
         self.assertEqual(classified["labour"], "259.60")
         self.assertTrue(money_matches("259.60", classified["labour"]))
         self.assertTrue(money_matches("1,293.81", classified["spares"]))
-        self.assertIn("CHAIN LUBRICATION", classified["vas"].upper())
+        self.assertIn("CHAIN LUBE", classified["vas"].upper())
 
     def test_stock_name_with_internal_comma_stays_one_item(self):
         raw = (
@@ -266,7 +267,7 @@ class MoneyTests(unittest.TestCase):
         self.assertEqual(classified["spares"], "498.99")
         self.assertEqual(classified["labour"], "914.50")
         self.assertTrue(totals_match(1413.48, classified["grand_total_value"]))
-        self.assertIn("CHAIN LUBRICATION", classified["vas"].upper())
+        self.assertIn("CHAIN LUBE", classified["vas"].upper())
 
     def test_classify_with_thousand_commas_in_ledamts(self):
         items = "CABLE A, CABLE B, BULB"
@@ -296,7 +297,7 @@ class MoneyTests(unittest.TestCase):
         self.assertEqual(parts["labour"], 612)
         self.assertEqual(parts["spares"], 0)
         self.assertEqual(parts["total"], 722)
-        self.assertEqual(parts["vas"], ["ANTI RUST COATING"])
+        self.assertEqual(parts["vas"], ["Anti-Rust"])
 
     def test_paid_service_without_amount_is_not_vas(self):
         parts = ledger_fill_parts(
@@ -317,7 +318,8 @@ class MoneyTests(unittest.TestCase):
             party_name="SHIRIRAM GENERAL INSURANCE CO.LTD",
         )
         self.assertEqual(parts["spares"], 21413.17)
-        self.assertEqual(parts["labour"], 10700)
+        self.assertEqual(parts["labour"], 0)
+        self.assertEqual(parts["unknown"], [{"name": "ACCIDENTAL REPAIRS", "amount": 10700.0}])
         self.assertEqual(parts["total"], 37893.55)
         self.assertEqual(parts["vas"], [])
 
@@ -340,7 +342,106 @@ class MoneyTests(unittest.TestCase):
         )
         self.assertEqual(parts["total"], 1444)
         self.assertEqual(parts["labour"], 1224.40)
-        self.assertEqual(parts["vas"], ["Silencer Coating", "TEFLON COATING"])
+        self.assertEqual(parts["vas"], ["Silencer Coating", "Teflon"])
+
+    def test_ayana_service_ledgers(self):
+        parts = ledger_fill_parts(
+            "AYANA - KL 07AB 1234, SERVICE-GST, LABOR CHARGES, AMC(SERVICE), EXTENDED WARRANTY PLUS",
+            "8172.56, 2609.34, 2142, 1000, 1174.58",
+        )
+        self.assertEqual(parts["labour"], 4316.58)
+        self.assertEqual(parts["spares"], 2609.34)
+        self.assertEqual(parts["total"], 8172.56)
+        self.assertEqual(parts["vas"], ["AMC", "EW+"])
+        self.assertEqual(parts["unknown"], [])
+
+    def test_phone_pay_without_a_vehicle_is_the_bill_total(self):
+        classified = classify_voucher(
+            "CABLE COMP RR BRA 43450K0PD01",
+            "Phone Pay, GST-SALES-PARTS, SGST, CGST, ROUNDOFF",
+            "794.00,672.89,60.56,60.56,0.01",
+            party_name="Phone Pay",
+        )
+        self.assertEqual(classified["grand_total"], "794")
+        self.assertEqual(classified["labour"], "")
+        self.assertEqual(classified["spares"], "")
+
+    def test_a_customer_line_of_zero_stays_zero(self):
+        classified = classify_voucher(
+            "",
+            "Phone Pay, ROUNDOFF",
+            "0,0",
+            party_name="Phone Pay",
+        )
+        self.assertEqual(classified["grand_total"], "0")
+
+    def test_washing_ledger_stays_one_labour_line(self):
+        parts = ledger_fill_parts(
+            "RAHUL - KL 07AB 1234, WASHING, CLEANING & POLISHING CHARGES, LABOR CHARGES, SERVICE-GST",
+            "1500, 150, 400, 800",
+        )
+        self.assertFalse(parts["unreadable"])
+        self.assertEqual(parts["labour"], 550)
+        self.assertEqual(parts["spares"], 800)
+        self.assertEqual(parts["total"], 1500)
+        self.assertEqual(parts["vas"], [])
+
+    def test_teflon_rg_is_outside_and_plain_teflon_is_not(self):
+        plain = ledger_fill_parts(
+            "RAHUL - KL 07AB 1234, TEFLON COATING",
+            "1524, 524",
+        )
+        outside = ledger_fill_parts(
+            "RAHUL - KL 07AB 1234, TEFLON COATING (RG)",
+            "1524, 524",
+        )
+        self.assertEqual(plain["vas"], ["Teflon"])
+        self.assertEqual(outside["vas"], ["Teflon (Outside)"])
+
+    def test_a_misspelt_ledger_is_unknown(self):
+        parts = ledger_fill_parts(
+            "ANU-KL 63 L 7316, ANTI RUST COTTING, CGST, SGST",
+            "800, 677.97, 61.02, 61.01",
+        )
+        self.assertEqual(parts["labour"], 0)
+        self.assertEqual(parts["vas"], [])
+        self.assertEqual(parts["unknown"], [{"name": "ANTI RUST COTTING", "amount": 677.97}])
+
+    def test_zero_mapped_ledger_adds_no_word(self):
+        parts = ledger_fill_parts(
+            "RAHUL - KL 07AB 1234, AMC(SERVICE)",
+            "0, 0",
+        )
+        self.assertEqual(parts["vas"], [])
+
+    def test_card_keeps_staff_words_and_adds_the_billed_option(self):
+        decision = decide_vas("Mileage Tuning", ["AMC", "EW+"])
+        self.assertEqual(decision["proposed"], ["Mileage Tuning", "AMC", "EW+"])
+        self.assertEqual(decision["added"], ["AMC", "EW+"])
+        self.assertEqual(decision["removal"], [])
+
+    def test_plain_and_outside_are_not_swapped(self):
+        decision = decide_vas("Teflon", ["Teflon (Outside)"])
+        self.assertEqual(decision["proposed"], ["Teflon"])
+        self.assertEqual(decision["added"], [])
+        self.assertEqual(decision["removal"], [])
+        self.assertIn("not swapped", decision["conflicts"][0])
+
+    def test_a_missing_billed_word_is_kept_for_review(self):
+        decision = decide_vas("AMC, Mileage Tuning", [])
+        self.assertEqual(decision["proposed"], ["AMC", "Mileage Tuning"])
+        self.assertEqual(decision["removal"], ["AMC"])
+
+    def test_a_raw_ledger_name_on_the_card_is_the_same_option(self):
+        decision = decide_vas("AMC(SERVICE)", ["AMC"])
+        self.assertEqual(decision["proposed"], ["AMC"])
+        self.assertEqual(decision["added"], [])
+        self.assertFalse(decision["spelling_ok"])
+
+    def test_a_card_word_the_field_rejects_is_named(self):
+        decision = decide_vas("Paid Service, Chain Lube", ["Chain Lube"])
+        self.assertEqual(decision["rejected"], ["Paid Service"])
+        self.assertEqual(decision["proposed"], ["Chain Lube"])
 
 
 if __name__ == "__main__":

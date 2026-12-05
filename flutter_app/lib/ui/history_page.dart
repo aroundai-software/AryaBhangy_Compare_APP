@@ -683,6 +683,8 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
             ? 0
             : widget.controller.writeAllCount(_detail!.rows, runId: _selectedId),
         isWritten: (row) => widget.controller.wasWritten(row, runId: _selectedId),
+        writtenEarlier: (row) =>
+            widget.controller.writtenEarlier(row, runId: _selectedId),
         writeNote: widget.controller.writeStatus.isNotEmpty
             ? widget.controller.writeStatus
             : widget.controller.writeBlockedNote,
@@ -1236,6 +1238,7 @@ class _DetailView extends StatefulWidget {
     required this.canWrite,
     required this.writeAllCount,
     required this.isWritten,
+    required this.writtenEarlier,
     required this.writeNote,
     required this.onWriteAll,
     required this.onWriteOne,
@@ -1255,6 +1258,7 @@ class _DetailView extends StatefulWidget {
   final bool canWrite;
   final int writeAllCount;
   final bool Function(OutcomeRow row) isWritten;
+  final bool Function(OutcomeRow row) writtenEarlier;
   final String writeNote;
   final VoidCallback onWriteAll;
   final ValueChanged<OutcomeRow> onWriteOne;
@@ -1559,6 +1563,7 @@ class _DetailViewState extends State<_DetailView> with SingleTickerProviderState
           vouchers: widget.detail!.vouchers,
           canWrite: widget.canWrite,
           isWritten: widget.isWritten,
+          writtenEarlier: widget.writtenEarlier,
           onWrite: widget.onWriteOne,
         ),
       );

@@ -336,6 +336,25 @@ class CompareController extends ChangeNotifier {
     return writtenByRun[target]?.contains(_writeKey(row)) ?? false;
   }
 
+  /// True when this job card and vehicle were written on another compare.
+  /// The current run's own writes stay on [wasWritten].
+  bool writtenEarlier(OutcomeRow row, {String? runId}) {
+    if (row.jobCard.isEmpty) {
+      return false;
+    }
+    final key = _writeKey(row);
+    final target = runId ?? lastHistoryRunId ?? 'latest';
+    for (final entry in writtenByRun.entries) {
+      if (entry.key == target) {
+        continue;
+      }
+      if (entry.value.contains(key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void writeAll(Iterable<OutcomeRow> rows, {String? runId}) {
     _writeRows(
       rows.where((row) => _isPendingBulkRow(row, runId)).toList(),
@@ -357,6 +376,8 @@ class CompareController extends ChangeNotifier {
         'Zero bill' => 'JC ${row.jobCard} is a zero bill. Nothing was written.',
         'Job Card incomplete' =>
           'JC ${row.jobCard} has no Tally bill. Nothing was written.',
+        'Ledger not in the list' =>
+          'JC ${row.jobCard} has a ledger or a VAS word that needs confirming. Nothing was written.',
         _ => 'JC ${row.jobCard} is not on the Tracksheet. Nothing was written.',
       };
       writeStatus = lastError!;

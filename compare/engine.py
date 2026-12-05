@@ -3,15 +3,17 @@ from dataclasses import replace
 from datetime import timedelta
 
 from compare.money import (
+    decide_vas,
     format_money,
     join_name_list,
     ledger_fill_parts,
     money_matches,
     parse_amount,
     split_item_list,
+    split_name_list,
     tally_bill_total,
     track_bill_total,
-    vas_keys,
+    vas_text_matches,
 )
 from compare.normalize import (
     bill_compare_key,
@@ -351,8 +353,11 @@ def combine_fill(hirise_rows, service_rows):
     labour = 0.0
     spares = 0.0
     total = 0.0
-    names = []
-    seen = set()
+    vas_amounts = {}
+    vas_order = []
+    unknown_amounts = {}
+    unknown_order = []
+    unreadable = False
     for row, service in rows:
         if not _has_ledger_lines(row):
             if service:
@@ -364,20 +369,42 @@ def combine_fill(hirise_rows, service_rows):
             service_bill=service,
             party_name=row.customer,
         )
+        if parts["unreadable"]:
+            unreadable = True
+            continue
         labour += parts["labour"]
         spares += parts["spares"]
         bill_total = parts["total"] or parse_amount(row.amount)
         total += bill_total
-        for name in parts["vas"]:
-            key = name.upper()
-            if key not in seen:
-                seen.add(key)
-                names.append(name)
+        for word, amount in parts["vas_amounts"].items():
+            vas_amounts[word] = vas_amounts.get(word, 0.0) + amount
+            if word not in vas_order:
+                vas_order.append(word)
+        for item in parts["unknown"]:
+            key = item["name"].upper()
+            if key not in unknown_amounts:
+                unknown_order.append(item["name"])
+            unknown_amounts[key] = unknown_amounts.get(key, 0.0) + item["amount"]
+    if unreadable:
+        return {
+            "labour": 0.0,
+            "spares": 0.0,
+            "total": 0.0,
+            "vas": [],
+            "unknown": [],
+            "unreadable": True,
+        }
     return {
         "labour": round(labour, 2),
         "spares": round(spares, 2),
         "total": round(total, 2),
-        "vas": names,
+        "vas": [word for word in vas_order if round(vas_amounts.get(word, 0.0), 2) > 0],
+        "unknown": [
+            {"name": name, "amount": round(unknown_amounts[name.upper()], 2)}
+            for name in unknown_order
+            if round(unknown_amounts[name.upper()], 2) != 0
+        ],
+        "unreadable": False,
     }
 
 
@@ -410,12 +437,79 @@ def _apply_fill_display(outcome, fill, hirise_rows, ambiguous):
     outcome.vas = ", ".join(fill["vas"])
     outcome.tally_labour = outcome.labour
     outcome.tally_spares = outcome.spares
-    outcome.tally_vas = outcome.vas
+    billed = fill.get("billed_vas", fill["vas"])
+    outcome.tally_vas = ", ".join(billed)
     if fill["total"]:
         outcome.tally_total = outcome.amount
-    if outcome.mark != KEEP and _FILL_NOTE not in (outcome.reason or ""):
-        outcome.reason = ((outcome.reason or "").rstrip() + " " + _FILL_NOTE).strip()
+    if outcome.mark != KEEP and not _ledger_write_off(outcome.reason):
+        if _FILL_NOTE not in (outcome.reason or ""):
+            outcome.reason = ((outcome.reason or "").rstrip() + " " + _FILL_NOTE).strip()
     return outcome
+
+
+def _ledger_write_off(reason) -> bool:
+    text = (reason or "").lower()
+    return (
+        "not in the ledger list" in text
+        or "ledger list could not be read" in text
+        or "not a vas option" in text
+    )
+
+
+def _billed_vas_words(fill, tally_vas) -> list:
+    """Column C words billed on the job. Raw Tally text is used when ledgers are missing."""
+    if fill and not fill.get("unreadable"):
+        return list(fill.get("vas") or [])
+    words = []
+    for token in split_name_list(tally_vas):
+        decision = decide_vas("", [token])
+        for word in decision["proposed"]:
+            if word not in words:
+                words.append(word)
+    return words
+
+
+def _blocked_vas_reason(fill, decision) -> str:
+    sentences = []
+    if fill and fill.get("unreadable"):
+        sentences.append("The ledger list could not be read.")
+    for item in (fill or {}).get("unknown") or []:
+        sentences.append(
+            f"{item['name']} {format_money(item['amount'])} is not in the ledger list. "
+            "It was left out of labour."
+        )
+    for word in decision["rejected"]:
+        sentences.append(f"{word} is not a VAS option.")
+    return " ".join(sentences)
+
+
+def _review_vas_reason(decision) -> str:
+    sentences = list(decision["conflicts"])
+    for word in decision["removal"]:
+        sentences.append(
+            f"{word} is on the Tracksheet and no bill carries its ledger. "
+            "It was kept for review."
+        )
+    return " ".join(sentences)
+
+
+def _money_differences(
+    bills_same, labour_same, spares_same, total_same, items_same, vas_same=True
+) -> list:
+    differ = []
+    if not bills_same:
+        differ.append("Bill #")
+    if not labour_same:
+        differ.append("Labour")
+    if not spares_same:
+        differ.append("Spares")
+    if not total_same:
+        differ.append("Total")
+    if not vas_same:
+        differ.append("VAS")
+    if not items_same:
+        differ.append("Items")
+    return differ
 
 
 def _money_is_stated(value):
@@ -506,6 +600,13 @@ def _voucher_rows(tally_records, notes=None):
             labour = format_money(parts["labour"]) if parts["labour"] else ""
             spares = format_money(parts["spares"]) if parts["spares"] else ""
             vas = ", ".join(parts["vas"])
+            if parts["unreadable"]:
+                note = (note + " " if note else "") + "The ledger list could not be read."
+            elif parts["unknown"]:
+                listed = ", ".join(
+                    f"{item['name']} {format_money(item['amount'])}" for item in parts["unknown"]
+                )
+                note = (note + " " if note else "") + f"Not in the ledger list: {listed}."
         rows.append(
             VoucherRow(
                 voucher_number=record.bill,
@@ -978,23 +1079,57 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                 )
                 _emit(described, NOT_MATCHING)
             else:
-                written_vas = ", ".join(fill["vas"]) if fill and not ambiguous else tally_vas
                 sheet = track_rows[0]
+                if not (fill and not ambiguous):
+                    if fill_labour:
+                        described.labour = fill_labour
+                    if fill_spares:
+                        described.spares = fill_spares
+                    if tally_total:
+                        described.amount = format_money(tally_total)
+                billed = _billed_vas_words(fill, tally_vas)
+                decision = decide_vas(sheet.vas, billed)
+                if fill and not ambiguous:
+                    fill = dict(fill)
+                    fill["billed_vas"] = list(billed)
+                    fill["vas"] = list(decision["proposed"])
                 bills_same = track_bills == tally_bills
                 labour_same = money_matches(sheet.labour, fill_labour)
                 spares_same = money_matches(sheet.spares, fill_spares)
                 total_same = money_matches(track_bill_total(sheet), tally_total)
-                vas_same = vas_keys(sheet.vas) == vas_keys(written_vas)
+                vas_same = vas_text_matches(sheet.vas, decision)
                 items_same = _item_name_keys(sheet.items) == _item_name_keys(described.items)
-                if fill_labour:
-                    described.labour = fill_labour
-                if fill_spares:
-                    described.spares = fill_spares
-                if tally_total:
-                    described.amount = format_money(tally_total)
-                if written_vas:
-                    described.vas = written_vas
-                if (
+                described.vas = ", ".join(decision["proposed"])
+                described.tally_vas = ", ".join(billed)
+                blocked = _blocked_vas_reason(fill, decision)
+                review = _review_vas_reason(decision)
+                if blocked:
+                    described.mark = CHECK
+                    described.reason = (
+                        "Job card and vehicle match. "
+                        + blocked
+                        + " Nothing was written."
+                        + date_note
+                    )
+                    _emit(described, NOT_MATCHING)
+                elif review:
+                    described.mark = CHECK
+                    differ = _money_differences(
+                        bills_same, labour_same, spares_same, total_same, items_same
+                    )
+                    extra = ""
+                    if differ:
+                        extra = " " + ", ".join(differ) + (
+                            " differs." if len(differ) == 1 else " differ."
+                        )
+                    described.reason = (
+                        "Job card and vehicle match. "
+                        + review
+                        + extra
+                        + date_note
+                    )
+                    _emit(described, NOT_MATCHING)
+                elif (
                     bills_same
                     and labour_same
                     and spares_same
@@ -1015,19 +1150,14 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                         tally_bill = _last4_bills(tally_rows)
                         if tally_bill:
                             described.track_bill = tally_bill
-                    differ = []
-                    if not bills_same:
-                        differ.append("Bill #")
-                    if not labour_same:
-                        differ.append("Labour")
-                    if not spares_same:
-                        differ.append("Spares")
-                    if not total_same:
-                        differ.append("Total")
-                    if not vas_same:
-                        differ.append("VAS")
-                    if not items_same:
-                        differ.append("Items")
+                    differ = _money_differences(
+                        bills_same,
+                        labour_same,
+                        spares_same,
+                        total_same,
+                        items_same,
+                        vas_same=vas_same,
+                    )
                     bits = []
                     if described.track_bill:
                         bits.append(f"Bill # {described.track_bill}")

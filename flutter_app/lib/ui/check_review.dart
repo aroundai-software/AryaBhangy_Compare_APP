@@ -17,11 +17,21 @@ const checkCauseOrder = <String>[
   'Job Card incomplete',
   'Tally bill incomplete',
   'Zero bill',
+  'Ledger not in the list',
+  'VAS needs review',
   'Other',
 ];
 
 String checkCause(String reason) {
   final text = reason.toLowerCase();
+  if (text.contains('not in the ledger list') ||
+      text.contains('ledger list could not be read') ||
+      text.contains('not a vas option')) {
+    return 'Ledger not in the list';
+  }
+  if (text.contains('kept for review') || text.contains('were not swapped')) {
+    return 'VAS needs review';
+  }
   if (text.contains('zero bill')) {
     return 'Zero bill';
   }
@@ -75,7 +85,9 @@ String checkCause(String reason) {
 /// A Tally bill with no Tracksheet row cannot be written.
 bool checkRowWriteEnabled(String reason) {
   final cause = checkCause(reason);
-  if (cause == 'Zero bill' || cause == 'Job Card incomplete') {
+  if (cause == 'Zero bill' ||
+      cause == 'Job Card incomplete' ||
+      cause == 'Ledger not in the list') {
     return false;
   }
   if (reason.contains('Possible match:')) {
@@ -420,6 +432,7 @@ class CheckWorkbench extends StatefulWidget {
     required this.vouchers,
     required this.canWrite,
     required this.isWritten,
+    this.writtenEarlier,
     required this.onWrite,
   });
 
@@ -427,6 +440,7 @@ class CheckWorkbench extends StatefulWidget {
   final List<VoucherRowView> vouchers;
   final bool canWrite;
   final bool Function(OutcomeRow row) isWritten;
+  final bool Function(OutcomeRow row)? writtenEarlier;
   final ValueChanged<OutcomeRow>? onWrite;
 
   @override
@@ -528,7 +542,9 @@ class _CheckWorkbenchState extends State<CheckWorkbench> {
                           collapsed: _collapsed.contains(cause),
                           selectedKey: selected == null ? '' : _key(selected),
                           rowKey: _key,
-                          isWritten: widget.isWritten,
+                          isWritten: (row) =>
+                              widget.isWritten(row) ||
+                              (widget.writtenEarlier?.call(row) ?? false),
                           onToggle: () => setState(() {
                             if (!_collapsed.add(cause)) {
                               _collapsed.remove(cause);
@@ -562,6 +578,8 @@ class _CheckWorkbenchState extends State<CheckWorkbench> {
                     row: selected,
                     vouchers: widget.vouchers,
                     written: widget.isWritten(selected),
+                    writtenEarlier:
+                        widget.writtenEarlier?.call(selected) ?? false,
                     canWrite: widget.canWrite && widget.onWrite != null,
                     onWrite: widget.onWrite == null
                         ? null
@@ -808,6 +826,7 @@ class _Inspector extends StatelessWidget {
     required this.row,
     required this.vouchers,
     required this.written,
+    this.writtenEarlier = false,
     required this.canWrite,
     required this.onWrite,
   });
@@ -815,6 +834,7 @@ class _Inspector extends StatelessWidget {
   final OutcomeRow row;
   final List<VoucherRowView> vouchers;
   final bool written;
+  final bool writtenEarlier;
   final bool canWrite;
   final VoidCallback? onWrite;
 
@@ -992,27 +1012,36 @@ class _Inspector extends StatelessWidget {
                   'Written on the Tracksheet',
                   style: TextStyle(color: tsGreen, fontWeight: FontWeight.w700),
                 )
-              else if (canWrite &&
-                  row.jobCard.isNotEmpty &&
-                  checkRowWriteEnabled(row.reason))
-                FilledButton.icon(
-                  onPressed: onWrite,
-                  style: glassLook(
-                    fill: tsGreen,
-                    foreground: tsWhite,
+              else ...[
+                if (writtenEarlier)
+                  const Expanded(
+                    child: Text(
+                      'Written on an earlier compare',
+                      style: TextStyle(color: tsGreen, fontWeight: FontWeight.w700),
+                    ),
                   ),
-                  icon: const Icon(Icons.save_outlined, size: 18),
-                  label: Text(
-                    row.suggestJobCard.isEmpty
-                        ? 'Write Tally values to Tracksheet'
-                        : 'Write to this card',
+                if (canWrite &&
+                    row.jobCard.isNotEmpty &&
+                    checkRowWriteEnabled(row.reason))
+                  FilledButton.icon(
+                    onPressed: onWrite,
+                    style: glassLook(
+                      fill: tsGreen,
+                      foreground: tsWhite,
+                    ),
+                    icon: const Icon(Icons.save_outlined, size: 18),
+                    label: Text(
+                      row.suggestJobCard.isEmpty
+                          ? 'Write Tally values to Tracksheet'
+                          : 'Write to this card',
+                    ),
+                  )
+                else if (!writtenEarlier)
+                  const Text(
+                    'This row stays on Check manually.',
+                    style: TextStyle(color: tsMuted, fontSize: 12),
                   ),
-                )
-              else
-                const Text(
-                  'This row stays on Check manually.',
-                  style: TextStyle(color: tsMuted, fontSize: 12),
-                ),
+              ],
             ],
           ),
         ),

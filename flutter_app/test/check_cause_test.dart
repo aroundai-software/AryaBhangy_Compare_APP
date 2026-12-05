@@ -126,6 +126,30 @@ void main() {
       isTrue,
     );
     expect(
+      checkRowWriteEnabled(
+        'Job card and vehicle match. ACCIDENTAL REPAIRS 10,700 is not in the ledger list. Nothing was written.',
+      ),
+      isFalse,
+    );
+    expect(
+      checkCause(
+        'Job card and vehicle match. ACCIDENTAL REPAIRS 10,700 is not in the ledger list. Nothing was written.',
+      ),
+      'Ledger not in the list',
+    );
+    expect(
+      checkCause(
+        'Job card and vehicle match. AMC is on the Tracksheet and no bill carries its ledger. It was kept for review.',
+      ),
+      'VAS needs review',
+    );
+    expect(
+      checkRowWriteEnabled(
+        'Job card and vehicle match. AMC is on the Tracksheet and no bill carries its ledger. It was kept for review.',
+      ),
+      isTrue,
+    );
+    expect(
       plainRemark(
         'Service bill HO/SS1516/26-27 on 12 Oct 2026 for KL05BB3192 was not added to a job. '
         'No single Hirise bill on that day for this vehicle. Nothing was written to the Tracksheet.',

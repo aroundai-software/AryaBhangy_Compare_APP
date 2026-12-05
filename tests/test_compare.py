@@ -26,7 +26,7 @@ from compare.normalize import (
     vehicle_cell,
     vehicle_in_text,
 )
-from compare.tally_gateway import _vouchers_from_xml
+from compare.tally_gateway import _record_from_bill, _vouchers_from_xml
 from compare.records import Record
 from compare.sample_tally import write_sample
 
@@ -148,13 +148,13 @@ class EngineTests(unittest.TestCase):
 
     def test_one_different_column_is_added_and_the_same_columns_are_no_change(self):
         same = compare(
-            [record(bill="6400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="RSA, Chain Lube", items="ENGINE OIL\nO RING")],
-            [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1293.83", amount="1553.43", vas="CHAIN LUBE, RSA", items="O RING\nENGINE OIL")],
+            [record(bill="6400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="Mileage Tuning, Chain Lube", items="ENGINE OIL\nO RING")],
+            [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1293.83", amount="1553.43", vas="CHAIN LUBE", items="O RING\nENGINE OIL")],
         )
         self.assertEqual(same.count(KEEP), 1)
         changed = compare(
-            [record(bill="6400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="RSA", items="ENGINE OIL")],
-            [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="RSA", items="ENGINE OIL\nO RING")],
+            [record(bill="6400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="Chain Lube", items="ENGINE OIL")],
+            [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="Chain Lube", items="ENGINE OIL\nO RING")],
         )
         self.assertEqual(changed.count(ADDED), 1)
         self.assertIn("Items differs", changed.outcomes[0].reason)
@@ -232,7 +232,8 @@ class EngineTests(unittest.TestCase):
         ]
         result = compare(track, tally)
         self.assertEqual(result.count(ADDED), 1)
-        self.assertIn("RSA", result.outcomes[0].vas)
+        self.assertEqual(result.outcomes[0].vas, "Chain Lube")
+        self.assertNotIn("RSA", result.outcomes[0].vas)
 
     def test_bill_match_extra_tracksheet_vas_is_ignored_for_now(self):
         track = [record(bill="6400", vas="Chain Lube, RSA", labour="259.60", spares="1,293.83")]
@@ -246,9 +247,9 @@ class EngineTests(unittest.TestCase):
             )
         ]
         result = compare(track, tally)
-        self.assertEqual(result.count(ADDED), 1)
-        self.assertEqual(result.count(CHECK), 0)
-        self.assertIn("CHAIN LUBRICATION", result.outcomes[0].vas.upper())
+        self.assertEqual(result.count(CHECK), 1)
+        self.assertIn("RSA is not a VAS option", result.outcomes[0].reason)
+        self.assertEqual(result.outcomes[0].vas, "Chain Lube")
 
     def test_bill_totals_match_keeps_despite_labour_spares_split(self):
         # Same full bill (~1412 vs ~1413), different L/S packaging (e.g. Chain Lube in labour).
@@ -558,7 +559,7 @@ class EngineTests(unittest.TestCase):
                 bill="6526",
                 labour="3971",
                 spares="4275",
-                vas="Anti Rust, Injector Cleaning, Quick DC",
+                vas="Anti-Rust",
             )
         ]
         hirise = record(
@@ -596,7 +597,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row.labour, "3,366")
         self.assertEqual(row.spares, "3,622.94")
         self.assertEqual(row.amount, "8,246.79")
-        self.assertEqual(row.vas, "ANTI RUST COATING")
+        self.assertEqual(row.vas, "Anti-Rust")
         self.assertEqual(row.items, "O RING DS-5058")
         self.assertIn("Nothing is written until you press Write", row.reason)
         self.assertIn("before GST", row.reason)
@@ -646,7 +647,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row.labour, "3,069.40")
         self.assertEqual(row.spares, "2,681.08")
         self.assertEqual(row.amount, "6,784.74")
-        self.assertEqual(row.vas, "Silencer Coating, TEFLON COATING")
+        self.assertEqual(row.vas, "Silencer Coating, Teflon")
         self.assertNotIn("KANNAN", row.vas)
 
     def test_service_bills_on_different_days_stay_on_their_own_job(self):
@@ -708,10 +709,10 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(sruthy.labour, "3,115")
         self.assertEqual(sruthy.spares, "3,350.84")
         self.assertEqual(sruthy.amount, "7,629.67")
-        self.assertEqual(sruthy.vas, "AMC(SERVICE)")
+        self.assertEqual(sruthy.vas, "AMC")
         self.assertEqual(sruthy.track_bill, "6389")
         self.assertEqual(sulaiman.labour, "3,366")
-        self.assertEqual(sulaiman.vas, "ANTI RUST COATING")
+        self.assertEqual(sulaiman.vas, "Anti-Rust")
         self.assertNotIn("AMC", sulaiman.vas)
 
     def test_vehicle_without_a_letter_matches_the_sheet(self):
@@ -944,6 +945,31 @@ class EngineTests(unittest.TestCase):
         )
         self.assertEqual(result.count(ADDED), 0)
         self.assertIn("Zero bill", result.outcomes[0].reason)
+
+    def test_phone_pay_parts_sale_keeps_its_total(self):
+        import xml.etree.ElementTree as ET
+
+        node = ET.fromstring(
+            """<BILL>
+            <DATE>9-Sep-2026</DATE>
+            <VCHNO>HO/P3941/26-27</VCHNO>
+            <PARTY>Phone Pay</PARTY>
+            <VCHTYPE>SALES-PARTS-GST</VCHTYPE>
+            <NARR></NARR>
+            <LEDGERS>Phone Pay, GST-SALES-PARTS, SGST, CGST, ROUNDOFF</LEDGERS>
+            <LEDAMTS>794.00,672.89,60.56,60.56,0.01</LEDAMTS>
+            <ITEMS>CABLE COMP RR BRA 43450K0PD01</ITEMS>
+            </BILL>"""
+        )
+        bill = _record_from_bill(node, 1)
+        self.assertEqual(bill.amount, "794")
+        self.assertEqual(bill.job_card, "")
+        result = compare([], [bill], service_types=["SALES-PARTS-GST"])
+        row = result.outcomes[0]
+        self.assertNotIn("Zero bill", row.reason)
+        self.assertIn("could not be joined", row.reason)
+        self.assertEqual(row.amount, "794")
+        self.assertEqual(row.mark, CHECK)
 
     def test_bharat_series_number_matches_when_both_sides_are_the_same(self):
         track = [
@@ -1267,9 +1293,11 @@ class EngineTests(unittest.TestCase):
         result = compare(track, [hirise])
         row = result.outcomes[0]
         self.assertEqual(row.vehicle, "KL41X6864")
-        self.assertEqual(row.labour, "10,700")
+        self.assertEqual(row.labour, "")
         self.assertEqual(row.spares, "21,413.17")
         self.assertEqual(row.amount, "37,893.55")
+        self.assertEqual(row.mark, CHECK)
+        self.assertIn("ACCIDENTAL REPAIRS 10,700 is not in the ledger list", row.reason)
         self.assertEqual(row.track_bill, "6140")
 
     def test_hyphenated_service_bill_type_is_included(self):
@@ -1319,7 +1347,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row.labour, "5,140")
         self.assertEqual(row.spares, "13,510.93")
         self.assertEqual(row.amount, "22,008.10")
-        self.assertEqual(row.vas, "AMC(SERVICE)")
+        self.assertEqual(row.vas, "AMC")
         self.assertEqual(row.mark, ADDED)
 
     def test_a_saved_extra_voucher_type_joins_as_a_service_bill(self):
@@ -1362,9 +1390,11 @@ class EngineTests(unittest.TestCase):
         joined = compare(track, [hirise, extra], service_types=["SERVICE BILL (NEW)"])
         row = next(item for item in joined.outcomes if item.job_card == "002232")
         self.assertEqual(row.spares, "516.21")
-        self.assertEqual(row.labour, "677.97")
+        self.assertEqual(row.labour, "")
         self.assertEqual(row.amount, "1,409.13")
-        self.assertEqual(row.vas, "ANTI RUST COTTING")
+        self.assertEqual(row.mark, CHECK)
+        self.assertIn("ANTI RUST COTTING 677.97 is not in the ledger list", row.reason)
+        self.assertEqual(row.vas, "")
 
     def test_cancelled_hirise_bill_is_dropped_and_the_new_bill_is_kept(self):
         text = """<BILLS>
@@ -1425,7 +1455,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row.labour, "4,000")
         self.assertEqual(row.spares, "10,000")
         self.assertEqual(row.amount, "16,180")
-        self.assertEqual(row.vas, "AMC(SERVICE)")
+        self.assertEqual(row.vas, "AMC")
         self.assertNotIn("5274", row.track_bill)
         self.assertNotIn("ANTI RUST", row.vas)
 

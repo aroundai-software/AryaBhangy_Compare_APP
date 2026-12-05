@@ -31,6 +31,52 @@ _SKIP_LEDGERS = (
     "ROUND",
 )
 
+# Full Tally ledger name -> the Tracksheet VAS option. Match is the whole name.
+# Capitals and extra spaces are ignored. A shorter name must not match a longer one.
+_VAS_LEDGERS = (
+    ("AMC(SERVICE)", "AMC"),
+    ("TEFLON COATING", "Teflon"),
+    ("TEFLON COATING (RG)", "Teflon (Outside)"),
+    ("BOTTOM PAINTING", "Bottom Painting"),
+    ("DECARBONISHING", "Decarbonising"),
+    ("CHAIN LUBRICATION", "Chain Lube"),
+    ("ARM GREASING", "Pivot Arm Greasing"),
+    ("FULL PAINTING", "Full Painting"),
+    ("VAS INJECTOR CLEANING", "Injector Cleaning"),
+    ("ANTI RUST COATING", "Anti-Rust"),
+    ("ANTI RUST COATING (RG)", "Anti-Rust (Outside)"),
+    ("FORK REPAIR", "Fork Oil Change"),
+    ("CARBURATOR OVERALLING", "Carburetor Overhaul"),
+    ("Silencer Coating", "Silencer Coating"),
+    ("BATTERY CHARGE", "Battery"),
+    ("TYRE FITTING", "Tyre"),
+    ("QUICK DC SERVICE", "Quick DC"),
+    ("EXTENDED WARRANTY PLUS", "EW+"),
+)
+
+# These amounts are labour. They are never written to the VAS field.
+_LABOUR_ONLY_LEDGERS = (
+    "WASHING, CLEANING & POLISHING CHARGES",
+    "ACCIDENT REPAIR CHARGES (Body Shop)",
+    "PAINTING (Body Shop)",
+)
+
+# Staff words. Tally never adds them and never removes them.
+_STAFF_VAS = (
+    "Mileage Tuning",
+    "Silencer Coating (Outside)",
+)
+
+# Plain and Outside are different. One side on the card and only the other
+# side billed is a review, not a swap.
+_VAS_PAIRS = (
+    ("Teflon", "Teflon (Outside)"),
+    ("Anti-Rust", "Anti-Rust (Outside)"),
+)
+
+# Tally's name list splits on a comma. This ledger contains one.
+_COMMA_LEDGER = "WASHING, CLEANING & POLISHING CHARGES"
+
 
 def _amount_text(value) -> str:
     text = as_text(value).replace(",", "").replace(" ", "")
@@ -234,7 +280,26 @@ def split_name_list(value) -> list:
         chunks = re.split(r"[;|]+", text)
     else:
         chunks = [text]
-    return [" ".join(part.split()) for part in chunks if part.strip()]
+    return _rejoin_comma_ledgers(
+        [" ".join(part.split()) for part in chunks if part.strip()]
+    )
+
+
+def _rejoin_comma_ledgers(parts) -> list:
+    """Put the one known comma-containing ledger back into a single name."""
+    known = _folded_ledger(_COMMA_LEDGER)
+    out = []
+    index = 0
+    while index < len(parts):
+        if index + 1 < len(parts):
+            joined = f"{parts[index]}, {parts[index + 1]}"
+            if _folded_ledger(joined) == known:
+                out.append(" ".join(joined.split()))
+                index += 2
+                continue
+        out.append(parts[index])
+        index += 1
+    return out
 
 
 def split_csv_list(value) -> list:
@@ -282,16 +347,34 @@ def pair_ledgers(names_text, amounts_text) -> list:
     return pairs
 
 
-def party_voucher_total(ledgers_text, amounts_text) -> float:
-    """Party line with a vehicle number is usually the voucher grand total."""
+def party_voucher_total(ledgers_text, amounts_text, party_name="") -> float:
+    """Voucher total from the customer ledger.
+
+    A line with a vehicle number is the customer. So is a line whose name is
+    the party on the voucher, such as Phone Pay. The returned amount is 0
+    when that line is absent or Tally sent 0.
+    """
+    stated = _stated_party_total(ledgers_text, amounts_text, party_name)
+    return 0.0 if stated is None else stated
+
+
+def _stated_party_total(ledgers_text, amounts_text, party_name="") -> float | None:
+    """The customer-line amount, or None when the voucher has no customer line."""
+    found = None
     for name, amount in pair_ledgers(ledgers_text, amounts_text):
-        if _party_line(name) and amount > 0:
-            return round(amount, 2)
-    return 0.0
+        if not (_party_line(name) or _is_named_party(name, party_name)):
+            continue
+        value = round(amount, 2)
+        if value > 0:
+            return value
+        if found is None:
+            found = 0.0
+    return found
 
 
 def _folded_ledger(name) -> str:
-    return " ".join(as_text(name).upper().split())
+    folded = " ".join(as_text(name).upper().split())
+    return folded.replace("&AMP;", "&")
 
 
 def _is_gst_line(name) -> bool:
@@ -340,33 +423,74 @@ def _is_named_party(name, party_name) -> bool:
     return _folded_ledger(name) == party
 
 
-def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name="") -> dict:
-    """Pre-tax labour and spares, with-tax total, and VAS names for one bill.
+def _ledger_tables():
+    by_ledger = {}
+    option_by_fold = {}
+    for ledger, option in _VAS_LEDGERS:
+        by_ledger[_folded_ledger(ledger)] = option
+        option_by_fold[_folded_ledger(option)] = option
+    staff_by_fold = {_folded_ledger(word): word for word in _STAFF_VAS}
+    labour_only = {_folded_ledger(name) for name in _LABOUR_ONLY_LEDGERS}
+    return by_ledger, option_by_fold, staff_by_fold, labour_only
 
-    Labour excludes GST. A discount reduces labour. A charge that is not parts,
-    GST, a discount, or round-off is labour (for example Accidental Repairs).
-    Spares are the SERVICE-GST base (parts before tax). Total is the party-line
-    amount, tax included, including when the party is an insurer with no vehicle.
-    Paid Service is a labour amount; its name is kept only when that amount
-    is not zero. Other charge lines on a service bill become VAS names.
+
+def vas_word_for_ledger(name):
+    """Column C word for an exact ledger name, or None."""
+    by_ledger, _, _, _ = _ledger_tables()
+    return by_ledger.get(_folded_ledger(name))
+
+
+def _option_for_token(token):
+    """Return (canonical word, already column-C spelling) or (None, False)."""
+    by_ledger, option_by_fold, staff_by_fold, _ = _ledger_tables()
+    folded = _folded_ledger(token)
+    if folded in option_by_fold:
+        return option_by_fold[folded], True
+    if folded in staff_by_fold:
+        return staff_by_fold[folded], True
+    if folded in by_ledger:
+        word = by_ledger[folded]
+        return word, folded == _folded_ledger(word)
+    return None, False
+
+
+def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name="") -> dict:
+    """Pre-tax labour and spares, with-tax total, and column C words for one bill.
+
+    Spares are SERVICE-GST before tax. The customer line is the total, tax
+    included. Labour is a labour charge, Paid Service, a mapped ledger, a
+    Not VAS ledger, or a discount. Voucher type does not change this split.
+    A nonzero ledger that is not in the table is returned as unknown and is
+    left out of labour, spares, and VAS. A ledger list whose names do not
+    line up with its amounts is unreadable and is not guessed.
     """
+    del service_bill
+    empty = {
+        "labour": 0.0,
+        "spares": 0.0,
+        "total": 0.0,
+        "vas": [],
+        "vas_amounts": {},
+        "unknown": [],
+        "unreadable": False,
+    }
+    names = split_name_list(ledgers_text)
+    amounts = split_amount_list(ledamts_text)
+    if len(names) != len(amounts):
+        empty["unreadable"] = True
+        return empty
+
+    by_ledger, _, _, labour_only = _ledger_tables()
     labour = 0.0
     spares = 0.0
     total = 0.0
-    vas_names = []
-    seen = set()
+    vas_amounts = {}
+    vas_order = []
+    unknown_amounts = {}
+    unknown_order = []
 
-    def add_vas(name):
-        text = " ".join(as_text(name).split())
-        key = text.upper()
-        if text and key not in seen:
-            seen.add(key)
-            vas_names.append(text)
-
-    names = split_name_list(ledgers_text)
-    amounts = split_amount_list(ledamts_text)
-    for index, name in enumerate(names):
-        amount = signed_amount(amounts[index]) if index < len(amounts) else 0.0
+    for name, amount_text in zip(names, amounts):
+        amount = signed_amount(amount_text)
         if _is_service_gst_line(name):
             if amount:
                 spares += abs(amount)
@@ -380,29 +504,45 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
         if _is_discount(name):
             labour += amount
             continue
-        if _is_paid_service(name):
+        if _is_paid_service(name) or _is_labour_charge(name):
             labour += amount
-            if amount:
-                add_vas(name)
             continue
-        if _is_labour_charge(name):
+        folded = _folded_ledger(name)
+        if folded in labour_only:
             labour += amount
+            continue
+        if folded in by_ledger:
+            word = by_ledger[folded]
+            labour += amount
+            vas_amounts[word] = vas_amounts.get(word, 0.0) + amount
+            if word not in vas_order:
+                vas_order.append(word)
             continue
         if not amount:
             continue
-        if service_bill or is_vas_name(name):
-            labour += amount
-            add_vas(name)
-            continue
-        labour += amount
+        key = folded
+        if key not in unknown_amounts:
+            unknown_order.append(name)
+        unknown_amounts[key] = unknown_amounts.get(key, 0.0) + amount
 
     if not total:
-        total = party_voucher_total(ledgers_text, ledamts_text)
+        total = party_voucher_total(ledgers_text, ledamts_text, party_name)
+    vas_names = [
+        word for word in vas_order if round(vas_amounts.get(word, 0.0), 2) > 0
+    ]
+    unknown = [
+        {"name": name, "amount": round(unknown_amounts[_folded_ledger(name)], 2)}
+        for name in unknown_order
+        if round(unknown_amounts[_folded_ledger(name)], 2) != 0
+    ]
     return {
         "labour": round(labour, 2),
         "spares": round(spares, 2),
         "total": round(total, 2),
         "vas": vas_names,
+        "vas_amounts": {word: round(value, 2) for word, value in vas_amounts.items()},
+        "unknown": unknown,
+        "unreadable": False,
     }
 
 
@@ -443,7 +583,7 @@ def is_party_or_sales(name: str) -> bool:
     return False
 
 
-def classify_voucher(items_text, ledgers_text, ledamts_text) -> dict:
+def classify_voucher(items_text, ledgers_text, ledamts_text, party_name="") -> dict:
     """Split one Tally voucher into items, VAS names, labour and spares totals.
 
     Spares = inventory/service-gst stock total + parts GST ledgers (not x1.18).
@@ -471,10 +611,18 @@ def classify_voucher(items_text, ledgers_text, ledamts_text) -> dict:
         if folded.startswith("SERVICE-GST") or folded == "SERVICE GST":
             stock_total = max(stock_total, amount)
             continue
+        word = vas_word_for_ledger(name)
+        if word and not is_party_or_sales(name):
+            if amount > 0 and word not in vas_names:
+                vas_names.append(word)
+            labour += amount
+            continue
+        if _folded_ledger(name) in _ledger_tables()[3]:
+            labour += amount
+            continue
         if is_vas_name(name) and not is_party_or_sales(name):
-            if name not in vas_names:
-                vas_names.append(name)
-            # Paid Service etc. often sit with labour/VAS value — add to labour side
+            # Hint-only names stay in this fallback labour figure.
+            # They are not VAS options, so the name is not shown.
             labour += amount
             continue
         # other ledgers ignored for money (party, adjust, sales)
@@ -486,9 +634,19 @@ def classify_voucher(items_text, ledgers_text, ledamts_text) -> dict:
         pass
 
     classified_total = round(labour + spares, 2)
-    party_total = party_voucher_total(ledgers_text, ledamts_text)
-    # Prefer party total when present (true voucher total); else Labour+Spares.
-    grand = party_total if party_total > 0 else classified_total
+    stated = _stated_party_total(ledgers_text, ledamts_text, party_name)
+    if stated is not None and stated > 0:
+        grand = stated
+    elif classified_total > 0:
+        grand = classified_total
+    else:
+        grand = stated or 0.0
+    if grand:
+        grand_text = format_money(grand)
+    elif stated == 0:
+        grand_text = "0"
+    else:
+        grand_text = ""
     return {
         "items": join_name_list(item_names),
         "vas": ", ".join(vas_names),
@@ -496,9 +654,102 @@ def classify_voucher(items_text, ledgers_text, ledamts_text) -> dict:
         "spares": format_money(spares) if spares else "",
         "labour_value": labour,
         "spares_value": spares,
-        "grand_total": format_money(grand) if grand else "",
+        "grand_total": grand_text,
         "grand_total_value": grand,
     }
+
+
+def decide_vas(card_vas, billed_words) -> dict:
+    """Decide the VAS text for one job card.
+
+    The card is kept. A billed column C word that is missing is added.
+    Mileage Tuning and Silencer Coating (Outside) stay as the staff entered
+    them. A column C word with no billed ledger is kept and flagged. Plain
+    and Outside are not swapped. A card word the field will reject is named
+    and left out of the text that would be written.
+    """
+    _, _, staff_by_fold, _ = _ledger_tables()
+    staff = set(staff_by_fold.values())
+    billed = []
+    for word in billed_words or []:
+        option, _canonical = _option_for_token(word)
+        if option and option not in staff and option not in billed:
+            billed.append(option)
+    billed_set = set(billed)
+
+    presence = []
+    rejected = []
+    spelling_ok = True
+    for token in split_name_list(card_vas):
+        option, canonical = _option_for_token(token)
+        if option is None:
+            rejected.append(token)
+            spelling_ok = False
+            continue
+        if not canonical:
+            spelling_ok = False
+        if option not in presence:
+            presence.append(option)
+    presence_set = set(presence)
+
+    conflicts = []
+    held = set()
+    blocked_add = set()
+    for left, right in _VAS_PAIRS:
+        card_left = left in presence_set
+        card_right = right in presence_set
+        bill_left = left in billed_set
+        bill_right = right in billed_set
+        if card_left and not card_right and bill_right and not bill_left:
+            blocked_add.add(right)
+            held.add(left)
+            conflicts.append(
+                f"The Tracksheet has {left} and Tally has only {right}. "
+                "The words were not swapped."
+            )
+        elif card_right and not card_left and bill_left and not bill_right:
+            blocked_add.add(left)
+            held.add(right)
+            conflicts.append(
+                f"The Tracksheet has {right} and Tally has only {left}. "
+                "The words were not swapped."
+            )
+
+    removal = [
+        word
+        for word in presence
+        if word not in staff and word not in billed_set and word not in held
+    ]
+    added = [word for word in billed if word not in presence_set and word not in blocked_add]
+    proposed = []
+    for word in presence:
+        if word not in proposed:
+            proposed.append(word)
+    for word in added:
+        if word not in proposed:
+            proposed.append(word)
+    return {
+        "proposed": proposed,
+        "added": added,
+        "removal": removal,
+        "conflicts": conflicts,
+        "rejected": rejected,
+        "spelling_ok": spelling_ok,
+        "card_words": presence,
+    }
+
+
+def vas_text_matches(card_vas, decision) -> bool:
+    """True when the card already holds the decided words in column C spelling."""
+    if (
+        decision["added"]
+        or decision["removal"]
+        or decision["conflicts"]
+        or decision["rejected"]
+        or not decision["spelling_ok"]
+    ):
+        return False
+    return set(decision["proposed"]) == set(decision["card_words"])
 
 
 def vas_keys(value) -> set:

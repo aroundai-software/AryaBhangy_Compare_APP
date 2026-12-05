@@ -464,7 +464,7 @@ def _record_from_bill(node, index):
     ledgers = _list_text(_child(node, "LEDGERS"))
     # Do NOT run _list_text on LEDAMTS — it splits "1,413.48" into "1" and "413.48".
     ledamts = _amount_list_text(_child(node, "LEDAMTS"))
-    classified = classify_voucher(items, ledgers, ledamts)
+    classified = classify_voucher(items, ledgers, ledamts, party_name=party)
     voucher_type = _child(node, "VCHTYPE") or HIRISE
     return Record(
         source="tally",

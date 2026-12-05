@@ -232,7 +232,11 @@ class _CompareAftermath extends StatelessWidget {
 
     final checks = result.rows.where((row) => row.mark == statusCheck).toList();
     final reviewed = checks
-        .where((row) => controller.wasWritten(row, runId: controller.lastHistoryRunId))
+        .where(
+          (row) =>
+              controller.wasWritten(row, runId: controller.lastHistoryRunId) ||
+              controller.writtenEarlier(row, runId: controller.lastHistoryRunId),
+        )
         .length;
     final partial = checks.where((row) {
       final cause = checkCause(row.reason);
