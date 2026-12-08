@@ -90,6 +90,7 @@ class CompareController extends ChangeNotifier {
   String connectionNote = '';
   Map<String, List<String>> voucherTypesByCompany = {};
   List<String> availableVoucherTypes = const [];
+  Map<String, String> voucherTypeAliases = {};
   String voucherTypesCompany = '';
   bool loadingVoucherTypes = false;
   Set<String> draftVoucherTypes = {};
@@ -363,7 +364,7 @@ class CompareController extends ChangeNotifier {
     );
   }
 
-  void writeOne(OutcomeRow row, {String? runId}) {
+  void writeOne(OutcomeRow row, {String? runId, String vasMode = ''}) {
     if (row.jobCard.isEmpty) {
       lastError = 'That row has no job card to write.';
       writeStatus = lastError!;
@@ -396,7 +397,12 @@ class CompareController extends ChangeNotifier {
 
   String _writeKey(OutcomeRow row) => '${row.jobCard}|${row.vehicle}';
 
-  void _writeRows(List<OutcomeRow> rows, {String? runId, required bool bulk}) {
+  void _writeRows(
+    List<OutcomeRow> rows, {
+    String? runId,
+    required bool bulk,
+    String vasMode = '',
+  }) {
     if (busy || writing) {
       return;
     }
@@ -457,6 +463,8 @@ class CompareController extends ChangeNotifier {
             'spares': row.spares,
             'total': row.amount,
             'vas': row.vas,
+            'vas_mode': vasMode,
+            'sheet_vas': row.sheetVas,
             'items': row.items,
             'sheet_row_id': row.sheetRowId,
           },
@@ -607,6 +615,106 @@ class CompareController extends ChangeNotifier {
     _bridge.send(const {'cmd': 'voucher_types.list'});
   }
 
+  /// List name of one saved spelling. Empty when it is not one current type.
+  String voucherTypeListName(String name) {
+    final text = name.trim();
+    if (text.isEmpty) {
+      return '';
+    }
+    if (availableVoucherTypes.contains(text)) {
+      return text;
+    }
+    final alias = voucherTypeAliases[text];
+    if (alias != null && alias.isNotEmpty) {
+      return alias;
+    }
+    if (availableVoucherTypes.isEmpty && voucherTypeAliases.isEmpty) {
+      return '';
+    }
+    final folded = text.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+    final hits = <String>[];
+    for (final typeName in availableVoucherTypes) {
+      if (typeName.replaceAll(RegExp(r'\s+'), '').toLowerCase() == folded &&
+          !hits.contains(typeName)) {
+        hits.add(typeName);
+      }
+    }
+    for (final entry in voucherTypeAliases.entries) {
+      if (entry.key.replaceAll(RegExp(r'\s+'), '').toLowerCase() == folded &&
+          entry.value.isNotEmpty &&
+          !hits.contains(entry.value)) {
+        hits.add(entry.value);
+      }
+    }
+    if (hits.length == 1) {
+      return hits.single;
+    }
+    return '';
+  }
+
+  /// One chip per type: the name on the list, not a second spelling.
+  List<String> shownVoucherTypes(String companyName) {
+    final saved = voucherTypesByCompany[companyName] ?? const <String>[];
+    final shown = <String>[];
+    for (final name in saved) {
+      final next = voucherTypeListName(name);
+      final label = next.isEmpty ? name : next;
+      if (label.isNotEmpty && !shown.contains(label)) {
+        shown.add(label);
+      }
+    }
+    return shown;
+  }
+
+  Set<String> dialogVoucherTypeTicks() {
+    final saved = voucherTypesByCompany[company] ?? const <String>[];
+    final ticks = <String>{};
+    final catalogReady =
+        availableVoucherTypes.isNotEmpty || voucherTypeAliases.isNotEmpty;
+    for (final name in saved) {
+      final listName = voucherTypeListName(name);
+      if (listName.isNotEmpty) {
+        ticks.add(listName);
+      } else if (!catalogReady) {
+        ticks.add(name);
+      }
+    }
+    return ticks;
+  }
+
+  void _rewriteSavedVoucherTypes() {
+    final saved = voucherTypesByCompany[company];
+    if (saved == null) {
+      return;
+    }
+    if (availableVoucherTypes.isEmpty && voucherTypeAliases.isEmpty) {
+      return;
+    }
+    final resolved = <String>[];
+    var changed = false;
+    for (final name in saved) {
+      final listName = voucherTypeListName(name);
+      if (listName.isNotEmpty && listName != name) {
+        changed = true;
+        if (!resolved.contains(listName)) {
+          resolved.add(listName);
+        }
+        // A bill can still carry the older spelling. Keep it for the request.
+        if (!availableVoucherTypes.contains(name) && !resolved.contains(name)) {
+          resolved.add(name);
+        }
+      } else if (name.isNotEmpty && !resolved.contains(name)) {
+        resolved.add(name);
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    resolved.sort();
+    voucherTypesByCompany[company] = resolved;
+    _persistSettings();
+  }
+
   void saveVoucherTypes(Iterable<String> chosen) {
     if (company.isEmpty) {
       lastError = 'Open a company in Tally first.';
@@ -621,12 +729,29 @@ class CompareController extends ChangeNotifier {
         names.add(text);
       }
     }
+    final catalogReady =
+        availableVoucherTypes.isNotEmpty || voucherTypeAliases.isNotEmpty;
+    if (catalogReady) {
+      final previous = List<String>.from(voucherTypesByCompany[company] ?? const []);
+      for (final old in previous) {
+        if (old.isEmpty || names.contains(old) || availableVoucherTypes.contains(old)) {
+          continue;
+        }
+        final listName = voucherTypeListName(old);
+        if (listName.isNotEmpty && names.contains(listName)) {
+          names.add(old);
+        } else if (listName.isEmpty) {
+          names.add(old);
+        }
+      }
+    }
     names.sort();
-    draftVoucherTypes = names.toSet();
     voucherTypesByCompany[company] = names;
-    status = names.isEmpty
+    final shownCount = shownVoucherTypes(company).length;
+    draftVoucherTypes = shownVoucherTypes(company).toSet();
+    status = shownCount == 0
         ? 'Saved an empty voucher list for $company. Tick at least one type before comparing.'
-        : 'Saved ${names.length} voucher types for $company.';
+        : 'Saved $shownCount voucher types for $company.';
     lastError = null;
     notifyListeners();
     _persistSettings();
@@ -669,6 +794,7 @@ class CompareController extends ChangeNotifier {
         final nextCompany = (event['company'] ?? '').toString();
         if (nextCompany != company) {
           availableVoucherTypes = const [];
+          voucherTypeAliases = {};
           voucherTypesCompany = '';
           draftVoucherTypes = {};
         }
@@ -800,7 +926,20 @@ class CompareController extends ChangeNotifier {
           }
         }
         availableVoucherTypes = names;
-        draftVoucherTypes = {...?voucherTypesByCompany[company]};
+        final aliases = <String, String>{};
+        final rawAliases = event['aliases'];
+        if (rawAliases is Map) {
+          for (final entry in rawAliases.entries) {
+            final from = entry.key.toString().trim();
+            final to = entry.value.toString().trim();
+            if (from.isNotEmpty && to.isNotEmpty && from != to) {
+              aliases[from] = to;
+            }
+          }
+        }
+        voucherTypeAliases = aliases;
+        _rewriteSavedVoucherTypes();
+        draftVoucherTypes = shownVoucherTypes(company).toSet();
         break;
       case 'error':
         busy = false;

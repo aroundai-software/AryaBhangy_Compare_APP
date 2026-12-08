@@ -35,11 +35,14 @@ _SKIP_LEDGERS = (
 # Capitals and extra spaces are ignored. A shorter name must not match a longer one.
 _VAS_LEDGERS = (
     ("AMC(SERVICE)", "AMC"),
+    # Angamaly's service bill uses the short ledger name.
+    ("AMC", "AMC"),
     ("TEFLON COATING", "Teflon"),
     ("TEFLON COATING (RG)", "Teflon (Outside)"),
     ("BOTTOM PAINTING", "Bottom Painting"),
     ("DECARBONISHING", "Decarbonising"),
     ("CHAIN LUBRICATION", "Chain Lube"),
+    ("CHAIN LUBE", "Chain Lube"),
     ("ARM GREASING", "Pivot Arm Greasing"),
     ("FULL PAINTING", "Full Painting"),
     ("VAS INJECTOR CLEANING", "Injector Cleaning"),
@@ -212,17 +215,83 @@ def _needs_comma_rejoin(fragment: str) -> bool:
     return re.search(r"\d", folded) is None
 
 
-def _split_legacy_item_full_list(text: str) -> list:
-    """Split untagged Tally FullList on ', ' / ';' without breaking comma names."""
-    if ";" in text and "," not in text:
-        parts = re.split(r";+", text)
-        return [" ".join(part.split()) for part in parts if part.strip()]
+# Comma stock-item names from the open company. None means the list was not loaded.
+_COMMA_ITEM_KEYS = None
 
-    parts = re.split(r",\s+", text)
-    if len(parts) <= 1:
-        cleaned = " ".join(text.split())
-        return [cleaned] if cleaned else []
 
+def _item_key(name) -> str:
+    """Fold a stock name so extra spaces do not hide the same item."""
+    return "".join(as_text(name).split()).casefold()
+
+
+def set_comma_items(names) -> None:
+    """Remember stock items whose names contain a comma.
+
+    Pass None when the company list was not loaded. The older digit join is
+    used only in that case.
+    """
+    global _COMMA_ITEM_KEYS
+    if names is None:
+        _COMMA_ITEM_KEYS = None
+        return
+    keys = set()
+    for name in names:
+        if "," not in as_text(name):
+            continue
+        key = _item_key(name)
+        if key:
+            keys.add(key)
+    _COMMA_ITEM_KEYS = keys
+
+
+def _item_key_continues(candidate_key) -> bool:
+    """True when this text is the start of one longer comma stock item."""
+    if not candidate_key or _COMMA_ITEM_KEYS is None:
+        return False
+    needle = candidate_key + ","
+    return any(key.startswith(needle) for key in _COMMA_ITEM_KEYS)
+
+
+def _split_known_comma_items(parts) -> list:
+    """Join comma pieces only when they spell one stock item in the company.
+
+    A longer exact stock name wins. A piece is not joined just because it has
+    no part number.
+    """
+    out = []
+    index = 0
+    while index < len(parts):
+        best = index
+        current = parts[index]
+        cursor = index
+        while cursor + 1 < len(parts):
+            candidate = f"{current}, {parts[cursor + 1]}"
+            key = _item_key(candidate)
+            if key in _COMMA_ITEM_KEYS:
+                best = cursor + 1
+                current = candidate
+                cursor += 1
+                continue
+            if _item_key_continues(key):
+                current = candidate
+                cursor += 1
+                continue
+            break
+        if best == index:
+            cleaned = " ".join(parts[index].split())
+            if cleaned:
+                out.append(cleaned)
+            index += 1
+            continue
+        cleaned = " ".join(", ".join(parts[index:best + 1]).split())
+        if cleaned:
+            out.append(cleaned)
+        index = best + 1
+    return out
+
+
+def _split_digit_comma_items(parts) -> list:
+    """Older join: a piece with no digit is treated as the start of a name."""
     out = []
     i = 0
     while i < len(parts):
@@ -236,6 +305,25 @@ def _split_legacy_item_full_list(text: str) -> list:
             out.append(cleaned)
         i += 1
     return out
+
+
+def _split_legacy_item_full_list(text: str) -> list:
+    """Split untagged Tally FullList on ', ' / ';' without breaking comma names."""
+    if ";" in text and "," not in text:
+        parts = re.split(r";+", text)
+        return [" ".join(part.split()) for part in parts if part.strip()]
+
+    parts = re.split(r",\s+", text)
+    if len(parts) <= 1:
+        cleaned = " ".join(text.split())
+        return [cleaned] if cleaned else []
+    if _COMMA_ITEM_KEYS is not None:
+        cleaned_parts = [part.strip() for part in parts if part.strip()]
+        if len(cleaned_parts) <= 1:
+            cleaned = " ".join(text.split())
+            return [cleaned] if cleaned else []
+        return _split_known_comma_items(cleaned_parts)
+    return _split_digit_comma_items(parts)
 
 
 def split_item_list(value) -> list:
@@ -285,18 +373,118 @@ def split_name_list(value) -> list:
     )
 
 
+# A customer title before the comma. The person and the vehicle follow it.
+_CUSTOMER_TITLES = frozenset({"DR", "DR.", "FR", "FR.", "FR. DR", "FR.DR", "FR DR"})
+
+
+def _is_vehicle_only(fragment) -> bool:
+    """True when the piece is a registration, with an optional leading dash."""
+    text = re.sub(r"^[\s\-–—:.,]+", "", as_text(fragment)).strip()
+    plate = vehicle_in_text(text)
+    if not plate:
+        return False
+    compact = re.sub(r"[^A-Z0-9]", "", text.upper())
+    return compact == plate
+
+
+# Ledger masters whose names contain a comma. Filled from the open company.
+_COMMA_LEDGER_KEYS = set()
+
+
+def _comma_key(name) -> str:
+    """Fold a ledger name so spacing around a comma does not matter."""
+    return re.sub(r"\s*,\s*", ",", _folded_ledger(name))
+
+
+def set_comma_ledgers(names) -> None:
+    """Remember ledger names that contain a comma, from the open company."""
+    global _COMMA_LEDGER_KEYS
+    keys = set()
+    for name in names or []:
+        if "," not in as_text(name):
+            continue
+        key = _comma_key(name)
+        if key:
+            keys.add(key)
+    _COMMA_LEDGER_KEYS = keys
+
+
+def _align_known_ledgers(pieces, target):
+    """Join split pieces that spell a real ledger until the name count matches.
+
+    Returns None when no combination matches. A list that already has one
+    name per amount is left untouched by the caller.
+    """
+    if target < 0:
+        return None
+    return _align_search(list(pieces), target)
+
+
+def _align_search(pieces, target):
+    if len(pieces) == target:
+        return pieces
+    if len(pieces) < target or not _COMMA_LEDGER_KEYS:
+        return None
+    extra = len(pieces) - target
+    candidates = []
+    for index in range(len(pieces)):
+        limit = min(len(pieces) - index, extra + 1)
+        for size in range(limit, 1, -1):
+            if _comma_key(", ".join(pieces[index:index + size])) in _COMMA_LEDGER_KEYS:
+                candidates.append((size, index))
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    tried = set()
+    for size, index in candidates:
+        if (index, size) in tried:
+            continue
+        tried.add((index, size))
+        merged_name = " ".join(", ".join(pieces[index:index + size]).split())
+        merged = pieces[:index] + [merged_name] + pieces[index + size:]
+        found = _align_search(merged, target)
+        if found is not None:
+            return found
+    return None
+
+
+def restore_ledger_text(ledgers_text, amounts_text) -> str:
+    """Join comma-split ledger names when the open company has that ledger."""
+    names = split_name_list(ledgers_text)
+    amounts = split_amount_list(amounts_text)
+    if len(names) != len(amounts):
+        aligned = _align_known_ledgers(names, len(amounts))
+        if aligned is not None:
+            names = aligned
+    return join_name_list(names)
+
+
+def _continues_one_ledger(left, right) -> bool:
+    """True when a comma split one ledger name into these two pieces."""
+    joined = _folded_ledger(f"{left}, {right}")
+    if joined == _folded_ledger(_COMMA_LEDGER):
+        return True
+    if vehicle_in_text(left):
+        return False
+    if _is_vehicle_only(right):
+        return True
+    return _folded_ledger(left) in _CUSTOMER_TITLES and bool(vehicle_in_text(right))
+
+
 def _rejoin_comma_ledgers(parts) -> list:
-    """Put the one known comma-containing ledger back into a single name."""
-    known = _folded_ledger(_COMMA_LEDGER)
+    """Put a comma inside one ledger name back into a single name.
+
+    WASHING, CLEANING & POLISHING CHARGES is one labour ledger. A customer
+    name cut in front of the vehicle is one party ledger: the next piece is
+    only the vehicle, or the previous piece is a title such as DR or FR and
+    the next piece is a person and a vehicle.
+    """
     out = []
     index = 0
     while index < len(parts):
-        if index + 1 < len(parts):
+        if index + 1 < len(parts) and _continues_one_ledger(parts[index], parts[index + 1]):
             joined = f"{parts[index]}, {parts[index + 1]}"
-            if _folded_ledger(joined) == known:
-                out.append(" ".join(joined.split()))
-                index += 2
-                continue
+            out.append(" ".join(joined.split()))
+            index += 2
+            continue
         out.append(parts[index])
         index += 1
     return out
@@ -393,7 +581,12 @@ def _is_service_gst_line(name) -> bool:
 
 def _is_round_or_adjust(name) -> bool:
     folded = _folded_ledger(name)
-    return "ROUND" in folded or "ADJUST" in folded
+    if "ROUND" in folded:
+        return True
+    # "CHAIN ADJUSTING" is a labour name. "Adjust A/C" is the rounding line.
+    if _comma_key(name) in _COMMA_LEDGER_KEYS:
+        return False
+    return "ADJUST" in folded
 
 
 def _is_discount(name) -> bool:
@@ -416,11 +609,46 @@ def _party_line(name) -> bool:
     return bool(vehicle_in_text(name) or vehicle_cell(name))
 
 
+def _is_bill_component(name, by_ledger, labour_only) -> bool:
+    """Labour, spares, GST, discount, round-off, or a mapped VAS ledger."""
+    if _is_service_gst_line(name) or _is_gst_line(name) or _is_round_or_adjust(name):
+        return True
+    if _is_discount(name) or _is_paid_service(name) or _is_labour_charge(name):
+        return True
+    folded = _folded_ledger(name)
+    return folded in labour_only or folded in by_ledger
+
+
+def _balancing_customer_index(names, amounts, party_name, by_ledger, labour_only):
+    """The one ledger whose amount equals the rest of the bill.
+
+    A customer such as MARTIN K V has no vehicle number and the bill may not
+    send a party name. Two ledgers that both balance are left alone.
+    """
+    magnitudes = [round(abs(amount), 2) for amount in amounts]
+    matches = []
+    for index, name in enumerate(names):
+        if not magnitudes[index]:
+            continue
+        if _party_line(name) or _is_named_party(name, party_name):
+            continue
+        if _is_bill_component(name, by_ledger, labour_only):
+            continue
+        rest = round(sum(magnitudes) - magnitudes[index], 2)
+        if magnitudes[index] == rest:
+            matches.append(index)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def _is_named_party(name, party_name) -> bool:
     party = _folded_ledger(party_name)
     if not party:
         return False
-    return _folded_ledger(name) == party
+    if _folded_ledger(name) == party:
+        return True
+    return "," in party and _comma_key(name) == _comma_key(party_name)
 
 
 def _ledger_tables():
@@ -460,9 +688,10 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
     Spares are SERVICE-GST before tax. The customer line is the total, tax
     included. Labour is a labour charge, Paid Service, a mapped ledger, a
     Not VAS ledger, or a discount. Voucher type does not change this split.
-    A nonzero ledger that is not in the table is returned as unknown and is
-    left out of labour, spares, and VAS. A ledger list whose names do not
-    line up with its amounts is unreadable and is not guessed.
+    A nonzero ledger that is not in the table is added to labour and is not a
+    VAS word. A ledger with no vehicle number is the customer total when its
+    amount equals the rest of the bill. A ledger list whose names do not line
+    up with its amounts is unreadable and is not guessed.
     """
     del service_bill
     empty = {
@@ -477,20 +706,29 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
     names = split_name_list(ledgers_text)
     amounts = split_amount_list(ledamts_text)
     if len(names) != len(amounts):
+        aligned = _align_known_ledgers(names, len(amounts))
+        if aligned is not None:
+            names = aligned
+    if len(names) != len(amounts):
         empty["unreadable"] = True
         return empty
 
     by_ledger, _, _, labour_only = _ledger_tables()
+    signed = [signed_amount(amount_text) for amount_text in amounts]
+    customer_index = _balancing_customer_index(
+        names, signed, party_name, by_ledger, labour_only
+    )
     labour = 0.0
     spares = 0.0
     total = 0.0
     vas_amounts = {}
     vas_order = []
-    unknown_amounts = {}
-    unknown_order = []
 
-    for name, amount_text in zip(names, amounts):
-        amount = signed_amount(amount_text)
+    for index, (name, amount) in enumerate(zip(names, signed)):
+        if index == customer_index:
+            if amount:
+                total = max(total, abs(amount))
+            continue
         if _is_service_gst_line(name):
             if amount:
                 spares += abs(amount)
@@ -502,7 +740,8 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
         if _is_gst_line(name) or _is_round_or_adjust(name):
             continue
         if _is_discount(name):
-            labour += amount
+            # Tally shows (-)68 and often sends 68. Either sign comes off labour.
+            labour -= abs(amount)
             continue
         if _is_paid_service(name) or _is_labour_charge(name):
             labour += amount
@@ -520,20 +759,12 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
             continue
         if not amount:
             continue
-        key = folded
-        if key not in unknown_amounts:
-            unknown_order.append(name)
-        unknown_amounts[key] = unknown_amounts.get(key, 0.0) + amount
+        labour += amount
 
     if not total:
         total = party_voucher_total(ledgers_text, ledamts_text, party_name)
     vas_names = [
         word for word in vas_order if round(vas_amounts.get(word, 0.0), 2) > 0
-    ]
-    unknown = [
-        {"name": name, "amount": round(unknown_amounts[_folded_ledger(name)], 2)}
-        for name in unknown_order
-        if round(unknown_amounts[_folded_ledger(name)], 2) != 0
     ]
     return {
         "labour": round(labour, 2),
@@ -541,7 +772,7 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
         "total": round(total, 2),
         "vas": vas_names,
         "vas_amounts": {word: round(value, 2) for word, value in vas_amounts.items()},
-        "unknown": unknown,
+        "unknown": [],
         "unreadable": False,
     }
 
@@ -602,6 +833,9 @@ def classify_voucher(items_text, ledgers_text, ledamts_text, party_name="") -> d
 
     for name, amount in pairs:
         folded = " ".join(name.upper().split())
+        if _is_discount(name):
+            labour -= abs(amount)
+            continue
         if is_labour_ledger(name):
             labour += amount
             continue
@@ -737,6 +971,36 @@ def decide_vas(card_vas, billed_words) -> dict:
         "spelling_ok": spelling_ok,
         "card_words": presence,
     }
+
+
+def merge_kept_vas(sheet_vas, compare_vas) -> str:
+    """Keep the Tracksheet words and add compare words that are not already there.
+
+    A known alias, such as AMC(SERVICE) for AMC, counts as already present.
+    An empty compare list leaves the Tracksheet text unchanged.
+    """
+    sheet_tokens = split_name_list(sheet_vas)
+    seen_options = set()
+    seen_raw = set()
+    for token in sheet_tokens:
+        option, _canonical = _option_for_token(token)
+        if option:
+            seen_options.add(option)
+        seen_raw.add(_folded_ledger(token))
+    kept = list(sheet_tokens)
+    for token in split_name_list(compare_vas):
+        option, _canonical = _option_for_token(token)
+        if option and option in seen_options:
+            continue
+        if _folded_ledger(token) in seen_raw:
+            continue
+        kept.append(token)
+        if option:
+            seen_options.add(option)
+        seen_raw.add(_folded_ledger(token))
+    return ", ".join(kept)
+
+
 
 
 def vas_text_matches(card_vas, decision) -> bool:

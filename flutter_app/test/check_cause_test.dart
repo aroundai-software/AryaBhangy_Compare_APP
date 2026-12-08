@@ -132,6 +132,24 @@ void main() {
       isFalse,
     );
     expect(
+      checkRowWriteEnabled(
+        'Job card and vehicle match. RSA is not a VAS option. Nothing was written.',
+      ),
+      isTrue,
+    );
+    expect(
+      vasWordChoice(
+        'Job card and vehicle match. RSA is not a VAS option. Nothing was written.',
+      ),
+      isTrue,
+    );
+    expect(
+      checkRowWriteEnabled(
+        'Job card and vehicle match. The ledger list could not be read. Nothing was written.',
+      ),
+      isFalse,
+    );
+    expect(
       checkCause(
         'Job card and vehicle match. ACCIDENTAL REPAIRS 10,700 is not in the ledger list. Nothing was written.',
       ),

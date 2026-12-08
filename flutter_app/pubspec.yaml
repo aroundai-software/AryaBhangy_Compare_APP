@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.4+5
+version: 3.0.1+7
 
 environment:
   sdk: ^3.12.1
@@ -93,10 +93,10 @@ msix_config:
   display_name: Aryabhangy Compare
   publisher_display_name: Arya Bhangy Motors
   identity_name: AryaBhangy.AryabhangyCompare
-  msix_version: 1.0.4.0
+  msix_version: 3.0.1.0
   logo_path: windows/store_logo.png
   output_path: ..\dist
-  output_name: AryabhangyCompare-1.0.4
+  output_name: AryabhangyCompare-3.0.1
   capabilities: internetClient, privateNetworkClientServer
   languages: en-us
   architecture: x64

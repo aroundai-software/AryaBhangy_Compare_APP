@@ -1,7 +1,7 @@
-; Aryabhangy Compare 1.0.4
+; Aryabhangy Compare 3.0.1
 ; Build with installer\build_setup.ps1. The staged files are in dist\stage.
 
-#define AppVersion "1.0.4"
+#define AppVersion "3.0.1"
 #define AppName "Aryabhangy Compare"
 #define AppExe "aryabhangy_compare.exe"
 

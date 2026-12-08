@@ -1,10 +1,10 @@
-# Build AryabhangyCompare-Setup-1.0.4.exe
+# Build AryabhangyCompare-Setup-3.0.1.exe
 # The installer carries the Windows app, the compare package, and Python.
 $ErrorActionPreference = "Stop"
 
 $installerDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $installerDir
-$version = "1.0.4"
+$version = "3.0.1"
 $pythonVersion = "3.12.10"
 $cache = Join-Path $installerDir "cache"
 $runtimeCache = Join-Path $cache "runtime"

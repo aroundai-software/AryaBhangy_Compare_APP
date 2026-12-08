@@ -39,8 +39,9 @@ from compare.tally_gateway import (
     apply_tally_port,
     current_company,
     hirise_vouchers,
+    resolve_voucher_type_names,
     tally_status,
-    voucher_type_names,
+    voucher_type_listing,
 )
 from compare.tracksheet_site import (
     SITE,
@@ -219,7 +220,7 @@ class Worker:
         self.emit({"event": "branches.loaded", "names": names, "preferred": matched})
 
     def _voucher_types(self):
-        names = voucher_type_names()
+        names, aliases = voucher_type_listing()
         company = self._last_company or ""
         try:
             company = current_company() or company
@@ -239,6 +240,7 @@ class Worker:
                 "event": "voucher_types.loaded",
                 "company": company,
                 "names": sorted(names, key=rank),
+                "aliases": aliases,
             }
         )
 
@@ -263,7 +265,7 @@ class Worker:
             self.emit({"event": "error", "message": "From date is after To date."})
             return
         branch = (message.get("branch") or ALL_BRANCHES).strip() or ALL_BRANCHES
-        voucher_types = self._chosen_voucher_types(message)
+        voucher_types = resolve_voucher_type_names(self._chosen_voucher_types(message))
         if not voucher_types:
             self.emit(
                 {
@@ -477,6 +479,7 @@ class Worker:
                 job = str(row.get("job_card") or "").strip()
                 if not job:
                     continue
+                compare_vas = str(row.get("vas") or "")
                 cards.append(
                     {
                         "key": str(row.get("key") or ""),
@@ -486,7 +489,7 @@ class Worker:
                         "labour": row.get("labour") or "",
                         "spares": row.get("spares") or "",
                         "total": row.get("total") or "",
-                        "vas": row.get("vas") or "",
+                        "vas": compare_vas,
                         "items": row.get("items") or "",
                         "sheet_row_id": _sheet_row_id(row.get("sheet_row_id")),
                     }

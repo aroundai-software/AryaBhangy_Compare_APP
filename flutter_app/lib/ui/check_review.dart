@@ -81,14 +81,29 @@ String checkCause(String reason) {
   return 'Other';
 }
 
+/// A saved run can still name a Tracksheet VAS word the field does not accept.
+/// Write stores the compare VAS. A ledger list that could not be read stays blocked.
+bool vasWordChoice(String reason) {
+  final text = reason.toLowerCase();
+  if (!text.contains('not a vas option')) {
+    return false;
+  }
+  if (text.contains('ledger list could not be read') ||
+      text.contains('not in the ledger list')) {
+    return false;
+  }
+  return true;
+}
+
 /// Write can update a job card that is already on the Tracksheet.
 /// A Tally bill with no Tracksheet row cannot be written.
 bool checkRowWriteEnabled(String reason) {
   final cause = checkCause(reason);
-  if (cause == 'Zero bill' ||
-      cause == 'Job Card incomplete' ||
-      cause == 'Ledger not in the list') {
+  if (cause == 'Zero bill' || cause == 'Job Card incomplete') {
     return false;
+  }
+  if (cause == 'Ledger not in the list') {
+    return vasWordChoice(reason);
   }
   if (reason.contains('Possible match:')) {
     return true;
@@ -451,7 +466,6 @@ class _CheckWorkbenchState extends State<CheckWorkbench> {
   final TextEditingController _search = TextEditingController();
   String _query = '';
   String? _selectedKey;
-  final Set<String> _collapsed = {};
 
   @override
   void dispose() {
@@ -462,7 +476,7 @@ class _CheckWorkbenchState extends State<CheckWorkbench> {
   String _key(OutcomeRow row) =>
       '${row.jobCard}|${row.vehicle}|${row.tallyBills}|${row.reason}';
 
-  List<OutcomeRow> get _visible {
+  List<OutcomeRow> _filtered() {
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) {
       return widget.rows;
@@ -475,21 +489,33 @@ class _CheckWorkbenchState extends State<CheckWorkbench> {
     }).toList();
   }
 
-  OutcomeRow? _selected(List<OutcomeRow> visible) {
-    if (visible.isEmpty) {
+  OutcomeRow? _selected(List<OutcomeRow> rows) {
+    if (rows.isEmpty) {
       return null;
     }
-    for (final row in visible) {
-      if (_key(row) == _selectedKey) {
+    if (_selectedKey != null) {
+      for (final row in rows) {
+        if (_key(row) == _selectedKey) {
+          return row;
+        }
+      }
+    }
+    final firstByCause = <String, OutcomeRow>{};
+    for (final row in rows) {
+      firstByCause.putIfAbsent(checkCause(row.reason), () => row);
+    }
+    for (final cause in checkCauseOrder) {
+      final row = firstByCause[cause];
+      if (row != null) {
         return row;
       }
     }
-    return visible.first;
+    return rows.first;
   }
 
   @override
   Widget build(BuildContext context) {
-    final visible = _visible;
+    final visible = _filtered();
     final selected = _selected(visible);
     return SelectionContainer.disabled(
       child: NotificationListener<ScrollStartNotification>(
@@ -497,150 +523,274 @@ class _CheckWorkbenchState extends State<CheckWorkbench> {
           hideCellCopyMenu();
           return false;
         },
-        child: _layout(visible, selected),
-      ),
-    );
-  }
-
-  Widget _layout(List<OutcomeRow> visible, OutcomeRow? selected) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          width: 340,
-          child: Container(
-            decoration: BoxDecoration(
-              color: tsWhite,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: tsLine),
-            ),
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: TextField(
-                    controller: _search,
-                    onChanged: (value) => setState(() => _query = value),
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      hintText: 'Search JC, vehicle, customer…',
-                      prefixIcon: Icon(Icons.search, size: 18),
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              width: 340,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: tsWhite,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: tsLine),
                 ),
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                    children: [
-                      for (final cause in checkCauseOrder)
-                        _CauseGroup(
-                          cause: cause,
-                          rows: visible
-                              .where((row) => checkCause(row.reason) == cause)
-                              .toList(),
-                          collapsed: _collapsed.contains(cause),
-                          selectedKey: selected == null ? '' : _key(selected),
-                          rowKey: _key,
-                          isWritten: (row) =>
-                              widget.isWritten(row) ||
-                              (widget.writtenEarlier?.call(row) ?? false),
-                          onToggle: () => setState(() {
-                            if (!_collapsed.add(cause)) {
-                              _collapsed.remove(cause);
-                            }
-                          }),
-                          onSelect: (row) => setState(() => _selectedKey = _key(row)),
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: TextField(
+                        controller: _search,
+                        onChanged: (value) => setState(() => _query = value),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          hintText: 'Search JC, vehicle, customer…',
+                          prefixIcon: Icon(Icons.search, size: 18),
+                          border: OutlineInputBorder(),
                         ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Container(
-            decoration: BoxDecoration(
-              color: tsWhite,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: tsLine),
-            ),
-            child: selected == null
-                ? const Center(
-                    child: Text(
-                      'No check rows match this search.',
-                      style: TextStyle(color: tsMuted),
+                      ),
                     ),
-                  )
-                : _Inspector(
-                    row: selected,
-                    vouchers: widget.vouchers,
-                    written: widget.isWritten(selected),
-                    writtenEarlier:
-                        widget.writtenEarlier?.call(selected) ?? false,
-                    canWrite: widget.canWrite && widget.onWrite != null,
-                    onWrite: widget.onWrite == null
-                        ? null
-                        : () => widget.onWrite!(selected),
-                  ),
-          ),
+                    Expanded(
+                      child: _CheckList(
+                        rows: visible,
+                        groupsToken: widget.rows.isEmpty
+                            ? '0'
+                            : '${widget.rows.length}|${_key(widget.rows.first)}|${_key(widget.rows.last)}',
+                        searching: _query.trim().isNotEmpty,
+                        selectedKey: selected == null ? '' : _key(selected),
+                        rowKey: _key,
+                        isWritten: (row) =>
+                            widget.isWritten(row) ||
+                            (widget.writtenEarlier?.call(row) ?? false),
+                        onSelect: (row) {
+                          final key = _key(row);
+                          if (key == _selectedKey) {
+                            return;
+                          }
+                          setState(() => _selectedKey = key);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: tsWhite,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: tsLine),
+                ),
+                child: selected == null
+                    ? const Center(
+                        child: Text(
+                          'No check rows match this search.',
+                          style: TextStyle(color: tsMuted),
+                        ),
+                      )
+                    : _Inspector(
+                        row: selected,
+                        vouchers: widget.vouchers,
+                        written: widget.isWritten(selected),
+                        writtenEarlier:
+                            widget.writtenEarlier?.call(selected) ?? false,
+                        canWrite: widget.canWrite && widget.onWrite != null,
+                        onWrite: widget.onWrite == null
+                            ? null
+                            : () => widget.onWrite!(selected),
+                      ),
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }
 
-class _CauseGroup extends StatelessWidget {
-  const _CauseGroup({
-    required this.cause,
+class _CheckList extends StatefulWidget {
+  const _CheckList({
     required this.rows,
-    required this.collapsed,
+    required this.groupsToken,
+    required this.searching,
     required this.selectedKey,
     required this.rowKey,
     required this.isWritten,
-    required this.onToggle,
     required this.onSelect,
   });
 
-  final String cause;
   final List<OutcomeRow> rows;
-  final bool collapsed;
+  final String groupsToken;
+  final bool searching;
   final String selectedKey;
   final String Function(OutcomeRow row) rowKey;
   final bool Function(OutcomeRow row) isWritten;
-  final VoidCallback onToggle;
   final ValueChanged<OutcomeRow> onSelect;
 
   @override
-  Widget build(BuildContext context) {
-    if (rows.isEmpty) {
-      return const SizedBox.shrink();
+  State<_CheckList> createState() => _CheckListState();
+}
+
+class _CheckListState extends State<_CheckList> {
+  String? _rowsToken;
+  final Set<String> _collapsed = {};
+
+  void _prepare(List<OutcomeRow> rows) {
+    if (widget.groupsToken == _rowsToken) {
+      return;
     }
+    _rowsToken = widget.groupsToken;
+    final present = <String>{};
+    for (final row in rows) {
+      present.add(checkCause(row.reason));
+    }
+    var first = '';
+    for (final cause in checkCauseOrder) {
+      if (present.contains(cause)) {
+        first = cause;
+        break;
+      }
+    }
+    _collapsed
+      ..clear()
+      ..addAll(checkCauseOrder.where((cause) => cause != first));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _prepare(widget.rows);
+    final grouped = <String, List<OutcomeRow>>{};
+    for (final row in widget.rows) {
+      grouped.putIfAbsent(checkCause(row.reason), () => []).add(row);
+    }
+    final slots = <_CheckSlot>[];
+    for (final cause in checkCauseOrder) {
+      final rows = grouped[cause];
+      if (rows == null || rows.isEmpty) {
+        continue;
+      }
+      final collapsed = widget.searching ? false : _collapsed.contains(cause);
+      String? openLabel;
+      if (collapsed) {
+        for (final row in rows) {
+          if (widget.rowKey(row) == widget.selectedKey) {
+            openLabel = _openLabel(row);
+            break;
+          }
+        }
+      }
+      slots.add(_CheckSlot.header(cause, rows.length, openLabel, collapsed));
+      if (!collapsed) {
+        for (final row in rows) {
+          slots.add(_CheckSlot.card(row));
+        }
+      }
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+      itemCount: slots.length,
+      itemBuilder: (context, index) {
+        final slot = slots[index];
+        if (slot.row == null) {
+          return _CauseHeader(
+            cause: slot.cause!,
+            count: slot.count,
+            collapsed: slot.collapsed,
+            openLabel: slot.openLabel,
+            onToggle: () => setState(() {
+              final cause = slot.cause!;
+              if (!_collapsed.add(cause)) {
+                _collapsed.remove(cause);
+              }
+            }),
+          );
+        }
+        final row = slot.row!;
+        return _CheckCard(
+          row: row,
+          selected: widget.rowKey(row) == widget.selectedKey,
+          written: widget.isWritten(row),
+          onSelect: () => widget.onSelect(row),
+        );
+      },
+    );
+  }
+}
+
+String _openLabel(OutcomeRow row) {
+  final jobCard = row.jobCard.trim();
+  if (jobCard.isNotEmpty) {
+    return 'Open · JC $jobCard';
+  }
+  final vehicle = row.vehicle.trim();
+  if (vehicle.isNotEmpty) {
+    return 'Open · $vehicle';
+  }
+  return 'Open · No job card';
+}
+
+class _CheckSlot {
+  const _CheckSlot.header(this.cause, this.count, this.openLabel, this.collapsed)
+      : row = null;
+
+  const _CheckSlot.card(this.row)
+      : cause = null,
+        count = 0,
+        openLabel = null,
+        collapsed = true;
+
+  final String? cause;
+  final int count;
+  final String? openLabel;
+  final bool collapsed;
+  final OutcomeRow? row;
+}
+
+class _CauseHeader extends StatelessWidget {
+  const _CauseHeader({
+    required this.cause,
+    required this.count,
+    required this.collapsed,
+    required this.openLabel,
+    required this.onToggle,
+  });
+
+  final String cause;
+  final int count;
+  final bool collapsed;
+  final String? openLabel;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        children: [
-          InkWell(
-            onTap: onToggle,
+      child: InkWell(
+        onTap: onToggle,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          decoration: BoxDecoration(
+            color: openLabel == null ? const Color(0xFFF1F5F4) : tsGreenSoft,
             borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF1F5F4),
-                borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: openLabel == null ? const Color(0xFFF1F5F4) : tsGreen,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                collapsed ? Icons.chevron_right : Icons.expand_more,
+                size: 16,
+                color: tsMuted,
               ),
-              child: Row(
-                children: [
-                  Icon(
-                    collapsed ? Icons.chevron_right : Icons.expand_more,
-                    size: 16,
-                    color: tsMuted,
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
+              const SizedBox(width: 4),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
                       cause,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -649,84 +799,105 @@ class _CauseGroup extends StatelessWidget {
                         color: tsInk,
                       ),
                     ),
+                    if (openLabel != null)
+                      Text(
+                        openLabel!,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: tsGreen,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Text(
+                '$count',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: tsMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CheckCard extends StatelessWidget {
+  const _CheckCard({
+    required this.row,
+    required this.selected,
+    required this.written,
+    required this.onSelect,
+  });
+
+  final OutcomeRow row;
+  final bool selected;
+  final bool written;
+  final VoidCallback onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: selected ? tsGreenSoft : tsWhite,
+        borderRadius: BorderRadius.circular(8),
+        child: CopyOnRightClick(
+          copyText: row.jobCard.ifEmpty(row.vehicle).trim(),
+          child: InkWell(
+            onTap: onSelect,
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border(
+                  left: BorderSide(color: selected ? tsGreen : tsLine, width: selected ? 4 : 1),
+                  top: BorderSide(color: selected ? tsGreen : tsLine),
+                  right: BorderSide(color: selected ? tsGreen : tsLine),
+                  bottom: BorderSide(color: selected ? tsGreen : tsLine),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: _CardTitle(row: row, onTap: onSelect)),
+                      if (written)
+                        const Text(
+                          'Written',
+                          style: TextStyle(
+                            color: tsGreen,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                    ],
                   ),
-                  Text(
-                    '${rows.length}',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: tsMuted,
+                  if (row.customer.isNotEmpty)
+                    Copyable(
+                      copyText: row.customer,
+                      onTap: onSelect,
+                      child: Text(
+                        row.customer,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: tsMuted, fontSize: 11),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
           ),
-          if (!collapsed)
-            for (final row in rows)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Material(
-                  color: rowKey(row) == selectedKey ? tsGreenSoft : tsWhite,
-                  borderRadius: BorderRadius.circular(8),
-                  child: CopyOnRightClick(
-                    copyText: row.jobCard.ifEmpty(row.vehicle).trim(),
-                    child: InkWell(
-                      onTap: () => onSelect(row),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: rowKey(row) == selectedKey ? tsGreen : tsLine,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _CardTitle(
-                                    row: row,
-                                    onTap: () => onSelect(row),
-                                  ),
-                                ),
-                                if (isWritten(row))
-                                  const Text(
-                                    'Written',
-                                    style: TextStyle(
-                                      color: tsGreen,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            if (row.customer.isNotEmpty)
-                              Copyable(
-                                copyText: row.customer,
-                                onTap: () => onSelect(row),
-                                child: Text(
-                                  row.customer,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: tsMuted,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-        ],
+        ),
       ),
     );
   }

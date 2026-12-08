@@ -9,7 +9,13 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: Scaffold(body: SettingsPage(controller: controller))),
     );
-    expect(find.text('Version 1.0.4'), findsOneWidget);
+    expect(find.text('Version 3.0.1'), findsOneWidget);
+    expect(find.text('aroundai'), findsOneWidget);
+    final version = tester.widget<Text>(find.text('Version 3.0.1'));
+    final mark = tester.widget<Text>(find.text('aroundai'));
+    expect(version.style?.fontWeight, FontWeight.w700);
+    expect(mark.style?.fontWeight, FontWeight.w400);
+    expect(mark.style?.color, version.style?.color);
   });
 
   testWidgets('saved voucher types sit side by side', (tester) async {

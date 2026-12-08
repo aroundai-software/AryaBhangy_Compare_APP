@@ -469,7 +469,13 @@ def _billed_vas_words(fill, tally_vas) -> list:
     return words
 
 
-def _blocked_vas_reason(fill, decision) -> str:
+def _blocked_vas_reason(fill, _decision) -> str:
+    """A list that cannot be read stays on Check.
+
+    A Tracksheet word the field does not accept is left out of the compare VAS.
+    That row is Add to track when the VAS text differs, and Write stores the
+    compare VAS, clearing the field when the compare VAS is empty.
+    """
     sentences = []
     if fill and fill.get("unreadable"):
         sentences.append("The ledger list could not be read.")
@@ -478,8 +484,6 @@ def _blocked_vas_reason(fill, decision) -> str:
             f"{item['name']} {format_money(item['amount'])} is not in the ledger list. "
             "It was left out of labour."
         )
-    for word in decision["rejected"]:
-        sentences.append(f"{word} is not a VAS option.")
     return " ".join(sentences)
 
 

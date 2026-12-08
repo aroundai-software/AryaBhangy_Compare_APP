@@ -235,7 +235,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.outcomes[0].vas, "Chain Lube")
         self.assertNotIn("RSA", result.outcomes[0].vas)
 
-    def test_bill_match_extra_tracksheet_vas_is_ignored_for_now(self):
+    def test_a_rejected_tracksheet_word_is_replaced_by_the_compare_vas(self):
         track = [record(bill="6400", vas="Chain Lube, RSA", labour="259.60", spares="1,293.83")]
         tally = [
             record(
@@ -247,9 +247,27 @@ class EngineTests(unittest.TestCase):
             )
         ]
         result = compare(track, tally)
-        self.assertEqual(result.count(CHECK), 1)
-        self.assertIn("RSA is not a VAS option", result.outcomes[0].reason)
+        self.assertEqual(result.count(ADDED), 1)
+        self.assertEqual(result.count(CHECK), 0)
         self.assertEqual(result.outcomes[0].vas, "Chain Lube")
+        self.assertIn("VAS differs", result.outcomes[0].reason)
+
+    def test_an_empty_compare_vas_clears_a_rejected_tracksheet_word(self):
+        track = [record(bill="6400", vas="Paid Service", labour="259.60", spares="1,293.83")]
+        tally = [
+            record(
+                source="tally",
+                bill="KL10000126006400",
+                vas="",
+                labour="259.60",
+                spares="1,293.83",
+            )
+        ]
+        result = compare(track, tally)
+        self.assertEqual(result.count(ADDED), 1)
+        self.assertEqual(result.count(CHECK), 0)
+        self.assertEqual(result.outcomes[0].vas, "")
+        self.assertIn("VAS differs", result.outcomes[0].reason)
 
     def test_bill_totals_match_keeps_despite_labour_spares_split(self):
         # Same full bill (~1412 vs ~1413), different L/S packaging (e.g. Chain Lube in labour).
@@ -1293,11 +1311,12 @@ class EngineTests(unittest.TestCase):
         result = compare(track, [hirise])
         row = result.outcomes[0]
         self.assertEqual(row.vehicle, "KL41X6864")
-        self.assertEqual(row.labour, "")
+        self.assertEqual(row.labour, "10,700")
         self.assertEqual(row.spares, "21,413.17")
         self.assertEqual(row.amount, "37,893.55")
-        self.assertEqual(row.mark, CHECK)
-        self.assertIn("ACCIDENTAL REPAIRS 10,700 is not in the ledger list", row.reason)
+        self.assertEqual(row.mark, ADDED)
+        self.assertNotIn("not in the ledger list", row.reason)
+        self.assertEqual(row.vas, "")
         self.assertEqual(row.track_bill, "6140")
 
     def test_hyphenated_service_bill_type_is_included(self):
@@ -1390,10 +1409,10 @@ class EngineTests(unittest.TestCase):
         joined = compare(track, [hirise, extra], service_types=["SERVICE BILL (NEW)"])
         row = next(item for item in joined.outcomes if item.job_card == "002232")
         self.assertEqual(row.spares, "516.21")
-        self.assertEqual(row.labour, "")
+        self.assertEqual(row.labour, "677.97")
         self.assertEqual(row.amount, "1,409.13")
-        self.assertEqual(row.mark, CHECK)
-        self.assertIn("ANTI RUST COTTING 677.97 is not in the ledger list", row.reason)
+        self.assertEqual(row.mark, ADDED)
+        self.assertNotIn("not in the ledger list", row.reason)
         self.assertEqual(row.vas, "")
 
     def test_cancelled_hirise_bill_is_dropped_and_the_new_bill_is_kept(self):

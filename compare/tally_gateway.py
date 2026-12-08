@@ -3,11 +3,17 @@
 These requests export data. They do not import, alter, or close the company.
 """
 
+import re
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 
-from compare.money import classify_voucher
+from compare.money import (
+    classify_voucher,
+    restore_ledger_text,
+    set_comma_items,
+    set_comma_ledgers,
+)
 from compare.normalize import (
     as_date,
     as_text,
@@ -207,8 +213,7 @@ def _error_text(text):
     return " ".join(messages) or "Tally could not answer. Leave the company open and try again."
 
 
-def voucher_type_names(timeout=12):
-    xml = """<ENVELOPE>
+_VOUCHER_TYPE_XML = """<ENVELOPE>
  <HEADER>
   <VERSION>1</VERSION>
   <TALLYREQUEST>Export</TALLYREQUEST>
@@ -231,22 +236,157 @@ def voucher_type_names(timeout=12):
   </DESC>
  </BODY>
 </ENVELOPE>"""
-    text = _post(xml, timeout=timeout)
+
+_voucher_type_cache_company = None
+_voucher_type_cache = None
+
+
+def _local_tag(node):
+    return node.tag.rsplit("}", 1)[-1].upper()
+
+
+def voucher_types_from_xml(text):
+    """One entry per voucher type: the name on the bill, then every spelling.
+
+    Tally's list and $VoucherTypeName use the name on the type. A language
+    name or alias can differ by a space or a capital. That spelling belongs
+    to the same type and is not a second voucher type.
+    """
+    root = ET.fromstring(text)
+    masters = []
+    seen = set()
+    for node in root.iter():
+        if _local_tag(node) != "VOUCHERTYPE":
+            continue
+        bill = (node.attrib.get("NAME") or "").strip()
+        spellings = []
+        for name_node in node.iter():
+            if name_node is node or _local_tag(name_node) != "NAME":
+                continue
+            value = (name_node.text or "").strip()
+            if value and value not in spellings:
+                spellings.append(value)
+        if not bill and spellings:
+            bill = spellings[0]
+        if not bill or bill in seen:
+            continue
+        if bill not in spellings:
+            spellings.insert(0, bill)
+        seen.add(bill)
+        masters.append((bill, spellings))
+    return masters
+
+
+def voucher_type_alias_map(masters):
+    """Spellings that are not themselves a voucher type, pointed at the bill name.
+
+    A real type name wins. An alias that repeats another type's name is left
+    out, so the compare does not move that type's bills.
+    """
+    bills = {bill for bill, _spellings in masters}
+    aliases = {}
+    for bill, spellings in masters:
+        for spelling in spellings:
+            if spelling != bill and spelling not in bills and spelling not in aliases:
+                aliases[spelling] = bill
+    return aliases
+
+
+def _voucher_type_catalog(timeout=12, refresh=False):
+    """Bill name and spellings for the open company. Read-only."""
+    global _voucher_type_cache_company, _voucher_type_cache
+    company = ""
+    try:
+        company = current_company(timeout=min(int(timeout or 8), 8))
+    except Exception:
+        company = ""
+    if (
+        not refresh
+        and company
+        and company == _voucher_type_cache_company
+        and _voucher_type_cache is not None
+    ):
+        return _voucher_type_cache
+    text = _post(_VOUCHER_TYPE_XML, timeout=timeout)
     if "<ERRORMSG>" in text and "<VOUCHERTYPE" not in text.upper():
         raise RuntimeError(_error_text(text))
-    root = ET.fromstring(text)
-    names = []
-    for node in root.iter():
-        if node.tag.upper() in {"VOUCHERTYPE", "NAME"} and node.text and node.text.strip():
-            value = node.text.strip()
-            if value not in names and node.tag.upper() == "NAME":
-                names.append(value)
-    if not names:
-        for node in root.iter("VOUCHERTYPE"):
-            name = node.get("NAME") or _child(node, "NAME")
-            if name and name not in names:
-                names.append(name)
+    masters = voucher_types_from_xml(text)
+    if company:
+        _voucher_type_cache_company = company
+        _voucher_type_cache = masters
+    return masters
+
+
+def voucher_type_names(timeout=12):
+    """The name printed on each bill. One row per voucher type."""
+    names, _aliases = voucher_type_listing(timeout=timeout)
     return names
+
+
+def voucher_type_listing(timeout=12):
+    """Bill names, and alias spellings that should tick the same type."""
+    masters = _voucher_type_catalog(timeout=timeout, refresh=True)
+    names = [bill for bill, _spellings in masters]
+    return names, voucher_type_alias_map(masters)
+
+
+def _fold_voucher_type(name):
+    """Letters of a voucher type with the spaces removed.
+
+    SERVICE BILL ( NEW) and SERVICE BILL (NEW) are the same type. A hyphen
+    or another word is a different type, so those characters stay.
+    """
+    return "".join(as_text(name).split()).casefold()
+
+
+def resolve_voucher_type_names(chosen, timeout=12):
+    """Every spelling to request for the ticked types.
+
+    A saved tick is always requested. When it is a current type, an alias,
+    or the same letters with different spaces and only one type matches,
+    the list name and that type's aliases are requested too. An alias that
+    is itself another type's name is left out, so that type's bills stay out.
+    A name Tally does not know is kept, so a saved type is still requested.
+    """
+    selected = []
+    for name in chosen or []:
+        text = as_text(name).strip()
+        if text and text not in selected:
+            selected.append(text)
+    if not selected:
+        return []
+    try:
+        masters = _voucher_type_catalog(timeout=timeout)
+    except Exception:
+        return selected
+    bills = {bill: spellings for bill, spellings in masters}
+    alias_to_bill = voucher_type_alias_map(masters)
+    fold_hits = {}
+    for bill, spellings in masters:
+        for spelling in spellings:
+            fold_hits.setdefault(_fold_voucher_type(spelling), set()).add(bill)
+    requested = []
+
+    def add(name):
+        if name and name not in requested:
+            requested.append(name)
+
+    for name in selected:
+        add(name)
+        if name in bills:
+            target = name
+        elif name in alias_to_bill:
+            target = alias_to_bill[name]
+        else:
+            hits = fold_hits.get(_fold_voucher_type(name), ())
+            target = next(iter(hits)) if len(hits) == 1 else None
+        if not target:
+            continue
+        add(target)
+        for spelling in bills.get(target, ()):
+            if spelling == target or spelling not in bills:
+                add(spelling)
+    return requested
 
 
 def hirise_on_day(day, timeout=8, voucher_types=None):
@@ -270,6 +410,11 @@ def hirise_between(start, end, timeout=45, voucher_types=None):
     names = [as_text(name) for name in (voucher_types or (HIRISE, *SERVICE_BILL_NAMES)) if as_text(name)]
     if not names:
         names = [HIRISE, *SERVICE_BILL_NAMES]
+    # A comma inside a ledger or stock name splits the export. Load the open
+    # company's real comma names first. Ledger pieces join when the counts do
+    # not match. Stock pieces join only when they spell one stock item.
+    ensure_comma_ledgers(timeout=timeout)
+    ensure_comma_items(timeout=timeout)
     stamp_from = start.strftime("%Y%m%d")
     stamp_to = end.strftime("%Y%m%d")
     shown_from = start.strftime("%d-%b-%Y")
@@ -316,8 +461,8 @@ def hirise_between(start, end, timeout=45, voucher_types=None):
      <FIELD NAME="HLParty"><SET>$PartyLedgerName</SET><XMLTAG>PARTY</XMLTAG></FIELD>
      <FIELD NAME="HLNarr"><SET>$Narration</SET><XMLTAG>NARR</XMLTAG></FIELD>
      <!-- FullList (not EXPLODE — EXPLODE crashed Tally TDL). Plain $StockItemName:
-          custom #formula inside FullList returned blank ITEMS. Comma-in-name
-          stock (RUBBER, MOUNT) is repaired in split_item_list rejoin logic. -->
+          a formula inside FullList returned blank ITEMS. A comma inside a stock
+          name is joined later only when that name is a stock item. -->
      <FIELD NAME="HLItems"><SET>$$FullList:AllInventoryEntries:$StockItemName</SET><XMLTAG>ITEMS</XMLTAG></FIELD>
      <FIELD NAME="HLLedges"><SET>$$FullList:AllLedgerEntries:$LedgerName</SET><XMLTAG>LEDGERS</XMLTAG></FIELD>
      <FIELD NAME="HLLedAmts"><SET>$$FullList:AllLedgerEntries:$Amount</SET><XMLTAG>LEDAMTS</XMLTAG></FIELD>
@@ -352,6 +497,129 @@ def _tally_still_reading(error):
     if isinstance(error, OSError):
         return True
     return isinstance(getattr(error, "reason", None), OSError)
+
+
+_comma_cache_company = None
+
+_LEDGER_LIST_XML = """<ENVELOPE>
+ <HEADER>
+  <VERSION>1</VERSION>
+  <TALLYREQUEST>Export</TALLYREQUEST>
+  <TYPE>Collection</TYPE>
+  <ID>All Ledgers</ID>
+ </HEADER>
+ <BODY>
+  <DESC>
+   <STATICVARIABLES>
+    <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+   </STATICVARIABLES>
+   <TDL>
+    <TDLMESSAGE>
+     <COLLECTION NAME="All Ledgers">
+      <TYPE>Ledger</TYPE>
+     </COLLECTION>
+    </TDLMESSAGE>
+   </TDL>
+  </DESC>
+ </BODY>
+</ENVELOPE>"""
+
+
+def ensure_comma_ledgers(timeout=60):
+    """Load comma-containing ledger names for the open company. Read-only.
+
+    A failure leaves the list empty. Those bills stay unread, as before.
+    """
+    global _comma_cache_company
+    try:
+        company = current_company(timeout=min(int(timeout or 8), 8))
+    except Exception:
+        return
+    if company and company == _comma_cache_company:
+        return
+    try:
+        names = _comma_ledger_names(timeout=max(int(timeout or 60), 30))
+    except Exception:
+        names = []
+    set_comma_ledgers(names)
+    _comma_cache_company = company
+
+
+_item_cache_company = None
+
+_STOCK_ITEM_XML = """<ENVELOPE>
+ <HEADER>
+  <VERSION>1</VERSION>
+  <TALLYREQUEST>Export</TALLYREQUEST>
+  <TYPE>Collection</TYPE>
+  <ID>Stock Items</ID>
+ </HEADER>
+ <BODY>
+  <DESC>
+   <STATICVARIABLES>
+    <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+   </STATICVARIABLES>
+   <TDL>
+    <TDLMESSAGE>
+     <COLLECTION NAME="Stock Items" ISMODIFY="No">
+      <TYPE>StockItem</TYPE>
+      <FETCH>Name</FETCH>
+     </COLLECTION>
+    </TDLMESSAGE>
+   </TDL>
+  </DESC>
+ </BODY>
+</ENVELOPE>"""
+
+
+def ensure_comma_items(timeout=60):
+    """Load stock-item names that contain a comma. Read-only.
+
+    A failure leaves the list unloaded, and the older join stays in use.
+    """
+    global _item_cache_company
+    try:
+        company = current_company(timeout=min(int(timeout or 8), 8))
+    except Exception:
+        return
+    if company and company == _item_cache_company:
+        return
+    try:
+        names = _comma_stock_names(timeout=max(int(timeout or 60), 30))
+    except Exception:
+        return
+    set_comma_items(names)
+    _item_cache_company = company
+
+
+def _comma_stock_names(timeout=60):
+    raw = _post(_STOCK_ITEM_XML, timeout=timeout)
+    raw = re.sub(r"&#(?:0|[1-8]|1[12]|1[4-9]|2\d|3[01]);", "", raw)
+    raw = re.sub(r"&#x0*(?:[0-8]|[bB]|[cC]|1[0-9a-fA-F]);", "", raw)
+    root = ET.fromstring(raw)
+    names = []
+    for node in root.iter():
+        if node.tag.rsplit("}", 1)[-1] != "STOCKITEM":
+            continue
+        name = (node.attrib.get("NAME") or "").strip()
+        if "," in name:
+            names.append(name)
+    return names
+
+
+def _comma_ledger_names(timeout=60):
+    raw = _post(_LEDGER_LIST_XML, timeout=timeout)
+    raw = re.sub(r"&#(?:0|[1-8]|1[12]|1[4-9]|2\d|3[01]);", "", raw)
+    raw = re.sub(r"&#x0*(?:[0-8]|[bB]|[cC]|1[0-9a-fA-F]);", "", raw)
+    root = ET.fromstring(raw)
+    names = []
+    for node in root.iter():
+        if node.tag.rsplit("}", 1)[-1] != "LEDGER":
+            continue
+        name = " ".join((node.attrib.get("NAME") or "").split())
+        if re.search(r",\s+", name):
+            names.append(name)
+    return names
 
 
 def hirise_vouchers(start, end, timeout=8, progress=None, voucher_types=None):
@@ -465,6 +733,7 @@ def _record_from_bill(node, index):
     # Do NOT run _list_text on LEDAMTS — it splits "1,413.48" into "1" and "413.48".
     ledamts = _amount_list_text(_child(node, "LEDAMTS"))
     classified = classify_voucher(items, ledgers, ledamts, party_name=party)
+    ledgers = restore_ledger_text(ledgers, ledamts)
     voucher_type = _child(node, "VCHTYPE") or HIRISE
     return Record(
         source="tally",

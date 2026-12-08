@@ -30,7 +30,7 @@ pdfmetrics.registerFontFamily(
     boldItalic="TimesNewRoman-Bold",
 )
 
-OUT = Path(__file__).resolve().parent / "Aryabhangy_Compare_Guide_1.0.1.pdf"
+OUT = Path(__file__).resolve().parent / "Aryabhangy_Compare_Guide_3.0.1.pdf"
 
 PAGE_W, PAGE_H = A4
 LEFT = 20 * mm
@@ -206,9 +206,29 @@ def reason_table():
             "Check the duplicate rows before writing.",
         ),
         (
-            "Job card incomplete, or Tally bill incomplete",
-            "The bill is missing a job card number or a vehicle number.",
-            "Nothing is filled until the missing number is clear.",
+            "Job card incomplete",
+            "The Tracksheet row is missing a job card number or a vehicle number.",
+            "Nothing is written.",
+        ),
+        (
+            "Tally bill incomplete",
+            "The Tally bill is missing a job card number or a vehicle number.",
+            "A bill that already has a job card can still be written. A bill with no job card cannot.",
+        ),
+        (
+            "Zero bill",
+            "Labour, spares, and the total are all 0.",
+            "Nothing is written.",
+        ),
+        (
+            "Ledger list could not be read",
+            "The ledger names and amounts on the bill did not line up.",
+            "Nothing is written.",
+        ),
+        (
+            "VAS needs review",
+            "A VAS word is on the Tracksheet and no bill carries that ledger, or the plain and Outside words were not swapped.",
+            "Look at the word before writing.",
         ),
     ]
     data = [header]
@@ -247,7 +267,7 @@ def reason_table():
 def story():
     flow = [
         P("Aryabhangy Compare and the demo Tracksheet", "title"),
-        P("Version 1.0.1", "version"),
+        P("Version 3.0.1", "version"),
         P(
             "Do these steps in this order the first time. After that, Tally’s ODBC setting stays. "
             "Each day, start from “Bring the latest job cards into the demo”."
@@ -299,7 +319,9 @@ def story():
         P(
             "The port, the website, and Allow saving stay as you set them. The voucher-type list is saved "
             "once for the company that is open. Compare stays off until that list is saved. When you open "
-            "another company in Tally, open Settings again and save the list once for that company.",
+            "another company in Tally, open Settings again and save the list once for that company. "
+            "A ticked type is read under every spelling of that same type. "
+            "SERVICE BILL (NEW) and SERVICE BILL ( NEW) are one type, and Settings shows one name.",
             "after_list",
         ),
         P("4. Run a compare", "heading"),
@@ -312,17 +334,18 @@ def story():
                 "Do not close Tally, and do not start a second compare.",
             ]
         ),
-        P("When it finishes you see four cards:", "after_list"),
+        P("When it finishes you see these cards:", "after_list"),
         *cards(
             [
-                "<b>Added to track.</b> The job card and the vehicle match, and at least one of Bill #, "
+                "<b>Add to track.</b> The job card and the vehicle match, and at least one of Bill #, "
                 "Labour, Spares, Total, VAS, or Items is different. These rows are ready to write. "
                 "The figures shown are from Tally.",
                 "<b>No change.</b> Bill #, Labour, Spares, Total, VAS, and Items already match. "
                 "Leave these rows as they are.",
-                "<b>Removed from sheet.</b> The Tracksheet has that job card in these dates, and Tally "
-                "did not return a matching bill. Nothing is deleted.",
                 "<b>Check manually.</b> The app will not decide. Open these and look at them.",
+                "<b>Removed from sheet.</b> This card appears only when the count is more than zero. "
+                "The Tracksheet has that job card in these dates, and Tally did not return a matching bill. "
+                "Nothing is deleted.",
             ]
         ),
         P("Click a card to open that list.", "after_list"),
@@ -332,20 +355,26 @@ def story():
             "A service bill number is not written into Bill #."
         ),
         P(
-            "Labour and Spares are the amounts before GST. Total is the amount with GST. A ticked service bill "
-            "for the same vehicle on the same day is added into that job: its charge goes into Labour, its name "
-            "into VAS, and its total into Total."
+            "Labour and Spares are the amounts before GST. Total is the amount with GST. "
+            "A ticked service bill is added to the Hirise job when its date falls between the job card date "
+            "and the day after the Hirise bill, and only one job covers that date. "
+            "Parts on SERVICE-GST go into Spares. Labour charges go into Labour. GST is left out. "
+            "VAS is a mapped word such as AMC, Chain Lube, or Teflon. Paid Service is labour and is not a VAS word. "
+            "Write saves the compare VAS. An empty compare VAS clears the VAS field. "
+            "Items are the stock lines on the Hirise bill, one line each. A comma stays inside a line only when "
+            "that exact name is one stock item in Tally."
         ),
         P("5. Write the result to the demo", "heading"),
         P("Write every Added row", "subhead"),
         P(
-            "On the finished compare, click <b>Write all</b>. The number on the button is how many Added rows "
-            "will be written. Each of those rows must have a job card, and it must not already say Saved."
+            "On the finished compare, click <b>Write all</b>. The number on the button is how many "
+            "Add to track rows will be written. Each of those rows must have a job card, and it must not "
+            "already say Saved."
         ),
         P("Write all skips No change, Removed from sheet, and Check manually."),
         P("Write one job card", "subhead"),
         P(
-            "Open <b>Added to track</b>. Find the job card. Under the job card number, click <b>Write</b>. "
+            "Open <b>Add to track</b>. Find the job card. Under the job card number, click <b>Write</b>. "
             "That one card is saved on the demo. The row then shows <b>Saved</b>."
         ),
         KeepTogether(

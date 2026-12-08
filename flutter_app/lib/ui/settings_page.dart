@@ -56,10 +56,13 @@ class _SettingsPageState extends State<SettingsPage> {
             : controller.liveWebsite
                 ? 'Saving stays off until the update token is in the app.'
                 : 'Saving stays off for this address.';
-        return Align(
+        return Column(
+          children: [
+            Expanded(
+              child: Align(
           alignment: Alignment.topCenter,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 28, 24, 32),
+            padding: const EdgeInsets.fromLTRB(24, 28, 24, 16),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),
               child: Column(
@@ -163,19 +166,38 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 22),
                   _VoucherTypes(controller: controller),
-                  const SizedBox(height: 28),
-                  const Text(
-                    'Version 1.0.4',
+                ],
+              ),
+            ),
+          ),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(24, 8, 24, 22),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    'Version 3.0.1',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: tsMuted,
+                    ),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'aroundai',
                     style: TextStyle(
                       fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w400,
                       color: tsMuted,
                     ),
                   ),
                 ],
               ),
             ),
-          ),
+          ],
         );
       },
     );
@@ -202,7 +224,7 @@ class _VoucherTypes extends StatelessWidget {
   Widget build(BuildContext context) {
     final company = controller.company;
     final saved = company.isNotEmpty && controller.voucherTypesByCompany.containsKey(company);
-    final savedNames = saved ? controller.voucherTypesByCompany[company]! : const <String>[];
+    final savedNames = saved ? controller.shownVoucherTypes(company) : const <String>[];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -293,8 +315,7 @@ class _VoucherTypeDialogState extends State<_VoucherTypeDialog> {
   void initState() {
     super.initState();
     _search = TextEditingController();
-    final saved = widget.controller.voucherTypesByCompany[widget.controller.company];
-    _ticks = {...?saved};
+    _ticks = widget.controller.dialogVoucherTypeTicks();
   }
 
   @override
@@ -303,12 +324,27 @@ class _VoucherTypeDialogState extends State<_VoucherTypeDialog> {
     super.dispose();
   }
 
+  void _applyAliasTicks() {
+    final pending = <String, String>{};
+    for (final name in _ticks) {
+      final next = widget.controller.voucherTypeListName(name);
+      if (next.isNotEmpty && next != name) {
+        pending[name] = next;
+      }
+    }
+    for (final entry in pending.entries) {
+      _ticks.remove(entry.key);
+      _ticks.add(entry.value);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
+        _applyAliasTicks();
         final query = _search.text.trim().toLowerCase();
         final names = controller.availableVoucherTypes
             .where((name) => query.isEmpty || name.toLowerCase().contains(query))
