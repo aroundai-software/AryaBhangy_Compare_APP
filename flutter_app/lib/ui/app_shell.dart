@@ -1,4 +1,4 @@
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +8,7 @@ import 'copyable.dart';
 import 'history_page.dart';
 import 'home_page.dart';
 import 'settings_page.dart';
+import 'reconix_icon.dart';
 import 'theme.dart';
 
 class AppShell extends StatefulWidget {
@@ -22,7 +23,6 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin {
   int _tab = 0;
   int _fromTab = 0;
-  int _slideSerial = 0;
   String? _historyOpenRunId;
   String? _historyOpenMark;
   int _historyOpenToken = 0;
@@ -31,6 +31,8 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   String? _shownHistoryMark;
   late final AnimationController _pages;
   late final CurvedAnimation _pageSlide;
+  Widget? _homePage;
+  Widget? _settingsPage;
 
   @override
   void initState() {
@@ -41,6 +43,15 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
       value: 1,
     )..addStatusListener(_onPageSettled);
     _pageSlide = CurvedAnimation(parent: _pages, curve: Curves.easeOutQuart);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _homePage = null;
+      _settingsPage = null;
+    }
   }
 
   void _onPageSettled(AnimationStatus status) {
@@ -79,8 +90,8 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
     _startSlide();
   }
 
-  /// Lays the destination out while it is still off-screen, then starts the
-  /// clock. Starting the clock first lets a heavy page use up the whole glide.
+  /// Starts the slide immediately so the page responds on the first frame
+  /// after the click instead of holding while the destination builds.
   void _startSlide() {
     if (MediaQuery.disableAnimationsOf(context)) {
       _pages.value = 1;
@@ -90,14 +101,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
       });
       return;
     }
-    final serial = ++_slideSerial;
-    _pages.value = 0;
-    WidgetsBinding.instance.endOfFrame.then((_) {
-      if (!mounted || serial != _slideSerial || _fromTab == _tab) {
-        return;
-      }
-      _pages.forward();
-    });
+    _pages.forward(from: 0);
   }
 
   void _selectTab(int index) {
@@ -112,6 +116,8 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   bool get _historyActive => _tab == 1 || (_fromTab == 1 && _pageMoving);
 
   bool get _historySettled => _tab == 1 && !_pageMoving;
+
+  bool get _historyMoving => _pageMoving && (_tab == 1 || _fromTab == 1);
 
   void _openHistoryRun(String? runId, String mark) {
     final changed = _tab != 1;
@@ -149,9 +155,6 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
             listenable: widget.controller,
             builder: (context, _) => _ShellTopBar(
               selected: _tab,
-              branch: widget.controller.selectedBranch == allBranches
-                  ? ''
-                  : widget.controller.selectedBranch,
               practiceSave: widget.controller.allowPracticeSave &&
                   widget.controller.practiceSite,
               onSelect: _selectTab,
@@ -163,7 +166,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
               index: _tab,
               from: _fromTab,
               children: [
-                HomePage(
+                _homePage ??= HomePage(
                   controller: widget.controller,
                   showTopBar: false,
                   onOpenHistoryRun: _openHistoryRun,
@@ -172,13 +175,13 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
                   controller: widget.controller,
                   active: _historyActive,
                   settled: _historySettled,
-                  motion: _pageMoving,
+                  motion: _historyMoving,
                   openRunId: _shownHistoryRunId,
                   openMark: _shownHistoryMark,
                   openRunToken: _shownHistoryToken,
                   onHome: () => _selectTab(0),
                 ),
-                SettingsPage(controller: widget.controller),
+                _settingsPage ??= SettingsPage(controller: widget.controller),
               ],
             ),
           ),
@@ -191,113 +194,212 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   }
 }
 
-class _ShellTopBar extends StatelessWidget {
+class _ShellTopBar extends StatefulWidget {
   const _ShellTopBar({
     required this.selected,
-    required this.branch,
     required this.practiceSave,
     required this.onSelect,
   });
 
   final int selected;
-  final String branch;
   final bool practiceSave;
   final ValueChanged<int> onSelect;
 
   @override
+  State<_ShellTopBar> createState() => _ShellTopBarState();
+}
+
+class _ShellTopBarState extends State<_ShellTopBar> {
+  static const _window = MethodChannel('reconix/window');
+  bool _maximized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshMaximized();
+  }
+
+  Future<void> _refreshMaximized() async {
+    try {
+      final value = await _window.invokeMethod<bool>('isMaximized');
+      if (mounted && value != null) {
+        setState(() => _maximized = value);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _drag() async {
+    try {
+      await _window.invokeMethod<void>('drag');
+      await _refreshMaximized();
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMaximize() async {
+    try {
+      final value = await _window.invokeMethod<bool>('toggleMaximize');
+      if (mounted && value != null) {
+        setState(() => _maximized = value);
+      }
+    } catch (_) {}
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 56,
-      width: double.infinity,
+    return ColoredBox(
       color: tsGreen,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: tsWhite.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                alignment: Alignment.center,
-                child: const Text(
-                  'A',
-                  style: TextStyle(
-                    color: tsWhite,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 16,
+      child: SizedBox(
+        height: 48,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onPanStart: (_) => _drag(),
+                onDoubleTap: _toggleMaximize,
+              ),
+            ),
+            Row(
+              children: [
+                const SizedBox(width: 14),
+                const IgnorePointer(
+                  child: Row(
+                    children: [
+                      const ReconixIcon(size: 30),
+                      SizedBox(width: 10),
+                      Image(
+                        image: AssetImage('assets/reconix_word.png'),
+                        width: 110,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.high,
+                        isAntiAlias: true,
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              const Text(
-                'Arya Bhangy',
-                style: TextStyle(
-                  color: tsWhite,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  letterSpacing: 0.2,
-                ),
-              ),
-              const Spacer(),
-              Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Material(
-                    color: practiceSave
-                        ? const Color(0xFF0E241B)
-                        : const Color(0xFF78350F),
-                    borderRadius: BorderRadius.circular(999),
-                    child: InkWell(
-                      onTap: () => onSelect(2),
+                const Spacer(),
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Material(
+                      color: widget.practiceSave
+                          ? const Color(0xFF0E241B)
+                          : const Color(0xFF78350F),
                       borderRadius: BorderRadius.circular(999),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(
-                                color: practiceSave
-                                    ? const Color(0xFF34D399)
-                                    : const Color(0xFFFBBF24),
-                                shape: BoxShape.circle,
+                      child: InkWell(
+                        onTap: () => widget.onSelect(2),
+                        borderRadius: BorderRadius.circular(999),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: widget.practiceSave
+                                      ? const Color(0xFF34D399)
+                                      : const Color(0xFFFBBF24),
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              practiceSave
-                                  ? 'Tracksheet  ·  saving allowed'
-                                  : 'Tracksheet  ·  read-only',
-                              style: const TextStyle(color: tsWhite, fontSize: 12),
-                            ),
-                          ],
+                              const SizedBox(width: 8),
+                              Text(
+                                widget.practiceSave
+                                    ? 'Tracksheet  ·  saving allowed'
+                                    : 'Tracksheet  ·  read-only',
+                                style: const TextStyle(
+                                  color: tsWhite,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    branch.isEmpty ? 'Compare' : 'Compare · $branch',
-                    style: const TextStyle(
-                      color: Color(0xFFB8D0C4),
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.4,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
+                const SizedBox(width: 8),
+                _CaptionButton(
+                  icon: Icons.remove,
+                  tooltip: 'Minimize',
+                  onTap: () => _window.invokeMethod<void>('minimize'),
+                ),
+                _CaptionButton(
+                  icon: _maximized ? Icons.filter_none : Icons.crop_square,
+                  tooltip: _maximized ? 'Restore' : 'Maximize',
+                  iconSize: _maximized ? 12 : 14,
+                  onTap: _toggleMaximize,
+                ),
+                _CaptionButton(
+                  icon: Icons.close,
+                  tooltip: 'Close',
+                  close: true,
+                  onTap: () => _window.invokeMethod<void>('close'),
+                ),
+              ],
+            ),
+            Center(
+              child: _GlassTabs(
+                selected: widget.selected,
+                onSelect: widget.onSelect,
               ),
-            ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CaptionButton extends StatefulWidget {
+  const _CaptionButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.close = false,
+    this.iconSize = 14,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool close;
+  final double iconSize;
+
+  @override
+  State<_CaptionButton> createState() => _CaptionButtonState();
+}
+
+class _CaptionButtonState extends State<_CaptionButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final hover = _hover
+        ? (widget.close ? const Color(0xFFC42B1C) : tsWhite.withValues(alpha: 0.12))
+        : const Color(0x00000000);
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: ColoredBox(
+            color: hover,
+            child: SizedBox(
+              width: 40,
+              height: 48,
+              child: Icon(widget.icon, size: widget.iconSize, color: tsWhite),
+            ),
           ),
-          _GlassTabs(selected: selected, onSelect: onSelect),
-        ],
+        ),
       ),
     );
   }
@@ -514,7 +616,7 @@ class _GlassPill extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+              filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -577,7 +679,10 @@ class _GlassPageSwitch extends StatelessWidget {
                     child: IgnorePointer(
                       ignoring: i != index || moving,
                       child: FractionalTranslation(
-                        translation: Offset(_slide(i, t, moving, direction), 0),
+                        translation: Offset(
+                          _slide(i, t, moving, direction),
+                          0,
+                        ),
                         transformHitTests: false,
                         child: RepaintBoundary(child: children[i]),
                       ),
@@ -627,3 +732,4 @@ class _GlassPageSwitch extends StatelessWidget {
     return 0;
   }
 }
+

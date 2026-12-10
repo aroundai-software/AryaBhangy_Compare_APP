@@ -30,7 +30,7 @@ class _AryabhangyCompareAppState extends State<AryabhangyCompareApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Aryabhangy Compare',
+      title: 'Reconix',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(

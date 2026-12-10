@@ -16,6 +16,14 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+
+#ifndef DWMWCP_ROUND
+#define DWMWCP_ROUND 2
+#endif
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -51,6 +59,30 @@ void EnableFullDpiSupportIfAvailable(HWND hwnd) {
     enable_non_client_dpi_scaling(hwnd);
   }
   FreeLibrary(user32_module);
+}
+
+void RoundWindowCorners(HWND hwnd) {
+  if (IsZoomed(hwnd)) {
+    SetWindowRgn(hwnd, nullptr, TRUE);
+    return;
+  }
+  RECT rect;
+  GetWindowRect(hwnd, &rect);
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+  UINT dpi = 96;
+  HMODULE user32 = GetModuleHandleA("User32.dll");
+  if (user32) {
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    auto get_dpi = reinterpret_cast<GetDpiForWindowFn>(
+        GetProcAddress(user32, "GetDpiForWindow"));
+    if (get_dpi) {
+      dpi = get_dpi(hwnd);
+    }
+  }
+  const int radius = MulDiv(16, static_cast<int>(dpi), 96);
+  HRGN region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
+  SetWindowRgn(hwnd, region, TRUE);
 }
 
 }  // namespace
@@ -91,13 +123,18 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
-    window_class.style = CS_HREDRAW | CS_VREDRAW;
+    // No CS_HREDRAW / CS_VREDRAW: repainting the whole window on every
+    // resize step fills it with the background brush over the Flutter view.
+    window_class.style = 0;
     window_class.cbClsExtra = 0;
     window_class.cbWndExtra = 0;
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
-    window_class.hbrBackground = 0;
+    // Same pale page color as the Flutter background, so a resize that has
+    // not reached the Flutter view yet does not flash black.
+    static HBRUSH background = CreateSolidBrush(RGB(0xF5, 0xF7, 0xF6));
+    window_class.hbrBackground = background;
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
     RegisterClass(&window_class);
@@ -135,7 +172,7 @@ bool Win32Window::Create(const std::wstring& title,
   double scale_factor = dpi / 96.0;
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -146,7 +183,14 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
-  return OnCreate();
+  const bool created = OnCreate();
+  // Ask Windows to measure the frame again so the black caption is gone
+  // on the first open, not only after a later resize.
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
+  RoundWindowCorners(window);
+  return created;
 }
 
 bool Win32Window::Show() {
@@ -197,13 +241,29 @@ Win32Window::MessageHandler(HWND hwnd,
 
       return 0;
     }
+    case WM_ENTERSIZEMOVE:
+      in_size_loop_ = true;
+      // The rounded region is the old size. Drop it so the border can follow
+      // the cursor; the corners come back when the drag ends.
+      SetWindowRgn(hwnd, nullptr, FALSE);
+      return 0;
+
+    case WM_EXITSIZEMOVE:
+      in_size_loop_ = false;
+      RoundWindowCorners(hwnd);
+      return 0;
+
     case WM_SIZE: {
-      RECT rect = GetClientArea();
-      if (child_content_ != nullptr) {
-        // Size and position the child window.
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
+      // A minimized window's client area is the iconic 160x28 size. Resizing
+      // the Flutter view to that lays the whole UI out, and restoring lays it
+      // out again. Leave the view at its real size until the window is open.
+      if (wparam == SIZE_MINIMIZED) {
+        return 0;
       }
+      if (!in_size_loop_) {
+        RoundWindowCorners(hwnd);
+      }
+      FitChildToClient();
       return 0;
     }
 
@@ -212,6 +272,64 @@ Win32Window::MessageHandler(HWND hwnd,
         SetFocus(child_content_);
       }
       return 0;
+
+    case WM_NCCALCSIZE:
+      if (wparam == TRUE) {
+        // The green header is the title bar. Keep the client area full-bleed
+        // so there is no second black caption above it.
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        if (IsZoomed(hwnd)) {
+          HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          MONITORINFO info;
+          info.cbSize = sizeof(MONITORINFO);
+          if (GetMonitorInfo(monitor, &info)) {
+            params->rgrc[0] = info.rcWork;
+          }
+        }
+        return 0;
+      }
+      break;
+
+    case WM_NCHITTEST: {
+      if (IsZoomed(hwnd)) {
+        return HTCLIENT;
+      }
+      POINT pt = {static_cast<LONG>(static_cast<short>(LOWORD(lparam))),
+                  static_cast<LONG>(static_cast<short>(HIWORD(lparam)))};
+      ScreenToClient(hwnd, &pt);
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      const int border = 8;
+      const bool left = pt.x < border;
+      const bool right = pt.x >= rc.right - border;
+      const bool top = pt.y < border;
+      const bool bottom = pt.y >= rc.bottom - border;
+      if (top && left) {
+        return HTTOPLEFT;
+      }
+      if (top && right) {
+        return HTTOPRIGHT;
+      }
+      if (bottom && left) {
+        return HTBOTTOMLEFT;
+      }
+      if (bottom && right) {
+        return HTBOTTOMRIGHT;
+      }
+      if (left) {
+        return HTLEFT;
+      }
+      if (right) {
+        return HTRIGHT;
+      }
+      if (top) {
+        return HTTOP;
+      }
+      if (bottom) {
+        return HTBOTTOM;
+      }
+      return HTCLIENT;
+    }
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
@@ -238,14 +356,33 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
       GetWindowLongPtr(window, GWLP_USERDATA));
 }
 
+void Win32Window::FitChildToClient() {
+  if (child_content_ == nullptr || window_handle_ == nullptr) {
+    return;
+  }
+  RECT rect = GetClientArea();
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+  RECT child;
+  GetWindowRect(child_content_, &child);
+  POINT origin = {0, 0};
+  ClientToScreen(window_handle_, &origin);
+  const int child_width = child.right - child.left;
+  const int child_height = child.bottom - child.top;
+  if (child.left == origin.x && child.top == origin.y &&
+      child_width == width && child_height == height) {
+    return;
+  }
+  MoveWindow(child_content_, rect.left, rect.top, width, height, TRUE);
+}
+
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
-  RECT frame = GetClientArea();
-
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
-
+  FitChildToClient();
   SetFocus(child_content_);
 }
 
@@ -285,4 +422,7 @@ void Win32Window::UpdateTheme(HWND const window) {
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
   }
+  const DWORD corner_preference = DWMWCP_ROUND;
+  DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &corner_preference, sizeof(corner_preference));
 }

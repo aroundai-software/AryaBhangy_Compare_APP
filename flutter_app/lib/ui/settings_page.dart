@@ -178,7 +178,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Text(
-                    'Version 3.0.1',
+                    'Version 3.0.2',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,

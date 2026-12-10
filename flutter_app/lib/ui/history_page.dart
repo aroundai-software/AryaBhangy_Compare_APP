@@ -13,12 +13,7 @@ import 'jobs_result_table.dart';
 import 'theme.dart';
 import 'tracksheet_filters.dart';
 
-enum _HistorySort {
-  newestRun,
-  oldestRun,
-  compareFromNewest,
-  branchAz,
-}
+enum _HistorySort { newestRun, oldestRun, compareFromNewest, branchAz }
 
 class HistoryPage extends StatefulWidget {
   const HistoryPage({
@@ -46,7 +41,8 @@ class HistoryPage extends StatefulWidget {
   State<HistoryPage> createState() => _HistoryPageState();
 }
 
-class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStateMixin {
+class _HistoryPageState extends State<HistoryPage>
+    with SingleTickerProviderStateMixin {
   final ResultStore _store = ResultStore();
   final DateFormat _uiDate = DateFormat('dd-MM-yyyy');
   final DateFormat _uiDateTime = DateFormat('dd-MM-yyyy, h:mm a');
@@ -122,7 +118,10 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
       return;
     }
     final mark = result.added > 0 ? statusAdded : _preferredMark(result);
-    if (_detail == result && _selectedId == id && _detailMark == mark && _pane.value == 1) {
+    if (_detail == result &&
+        _selectedId == id &&
+        _detailMark == mark &&
+        _pane.value == 1) {
       return;
     }
     final serial = ++_warmSerial;
@@ -133,7 +132,8 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
       if (widget.settled || widget.motion) {
         return;
       }
-      if (widget.controller.result != result || widget.controller.lastHistoryRunId != id) {
+      if (widget.controller.result != result ||
+          widget.controller.lastHistoryRunId != id) {
         return;
       }
       _pane.value = 1;
@@ -154,7 +154,8 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
   }
 
   void _onPaneStatus(AnimationStatus status) {
-    if ((status == AnimationStatus.completed || status == AnimationStatus.dismissed) &&
+    if ((status == AnimationStatus.completed ||
+            status == AnimationStatus.dismissed) &&
         mounted) {
       _flushDetail();
     }
@@ -166,7 +167,10 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
   void _releaseParkedDetail() {
     final serial = _openSerial;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || serial != _openSerial || _selectedId != null || _pane.value > 0.001) {
+      if (!mounted ||
+          serial != _openSerial ||
+          _selectedId != null ||
+          _pane.value > 0.001) {
         return;
       }
       if (_detail == null && !_detailLoading && !_prepareDetail) {
@@ -232,7 +236,11 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
           break;
         }
       }
-      await _openRun(known ?? _placeholderRun(id), mark: mark, glide: !widget.motion);
+      await _openRun(
+        known ?? _placeholderRun(id),
+        mark: mark,
+        glide: !widget.motion,
+      );
       return;
     }
     if (_all.isEmpty) {
@@ -369,21 +377,27 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
     items.sort((a, b) {
       switch (_sort) {
         case _HistorySort.newestRun:
-          return (b.savedAtTime ?? DateTime(1970))
-              .compareTo(a.savedAtTime ?? DateTime(1970));
+          return (b.savedAtTime ?? DateTime(1970)).compareTo(
+            a.savedAtTime ?? DateTime(1970),
+          );
         case _HistorySort.oldestRun:
-          return (a.savedAtTime ?? DateTime(1970))
-              .compareTo(b.savedAtTime ?? DateTime(1970));
+          return (a.savedAtTime ?? DateTime(1970)).compareTo(
+            b.savedAtTime ?? DateTime(1970),
+          );
         case _HistorySort.compareFromNewest:
-          return (b.fromDate ?? DateTime(1970))
-              .compareTo(a.fromDate ?? DateTime(1970));
+          return (b.fromDate ?? DateTime(1970)).compareTo(
+            a.fromDate ?? DateTime(1970),
+          );
         case _HistorySort.branchAz:
-          final byBranch = a.branch.toLowerCase().compareTo(b.branch.toLowerCase());
+          final byBranch = a.branch.toLowerCase().compareTo(
+            b.branch.toLowerCase(),
+          );
           if (byBranch != 0) {
             return byBranch;
           }
-          return (b.savedAtTime ?? DateTime(1970))
-              .compareTo(a.savedAtTime ?? DateTime(1970));
+          return (b.savedAtTime ?? DateTime(1970)).compareTo(
+            a.savedAtTime ?? DateTime(1970),
+          );
       }
     });
     return items;
@@ -406,7 +420,11 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
     return current;
   }
 
-  Future<void> _openRun(HistoryRunSummary summary, {String? mark, bool glide = true}) async {
+  Future<void> _openRun(
+    HistoryRunSummary summary, {
+    String? mark,
+    bool glide = true,
+  }) async {
     final serial = ++_openSerial;
     final id = summary.id;
     final animate = glide && !widget.motion;
@@ -507,7 +525,10 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
     final id = _selectedId;
     SchedulerBinding.instance.scheduleFrameCallback((_) {
       _flushPosted = false;
-      if (!mounted || !_detailQueued || serial != _openSerial || _selectedId != id) {
+      if (!mounted ||
+          !_detailQueued ||
+          serial != _openSerial ||
+          _selectedId != id) {
         return;
       }
       if (widget.motion || _pane.isAnimating) {
@@ -519,7 +540,8 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
       _detailQueued = false;
       _queuedDetail = null;
       _queuedBytes = null;
-      final loaded = ready ?? (bytes == null ? null : _store.compareViewFromBytes(bytes));
+      final loaded =
+          ready ?? (bytes == null ? null : _store.compareViewFromBytes(bytes));
       if (!mounted || serial != _openSerial || _selectedId != id) {
         return;
       }
@@ -527,7 +549,9 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
         _detailLoading = false;
         _detail = loaded;
         if (loaded != null) {
-          _detailMark = (mark != null && mark.isNotEmpty) ? mark : _preferredMark(loaded);
+          _detailMark = (mark != null && mark.isNotEmpty)
+              ? mark
+              : _preferredMark(loaded);
         }
       });
     });
@@ -586,7 +610,10 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
       return;
     }
     setState(() {
-      _all = [for (final item in _all) if (item.id != id) item];
+      _all = [
+        for (final item in _all)
+          if (item.id != id) item,
+      ];
     });
     _backToList();
     await _reload(quiet: true);
@@ -606,8 +633,9 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
     if (path == null || path.isEmpty) {
       return;
     }
-    final normalized =
-        path.toLowerCase().endsWith('.xlsx') ? path : '$path.xlsx';
+    final normalized = path.toLowerCase().endsWith('.xlsx')
+        ? path
+        : '$path.xlsx';
     widget.controller.saveExcelFromSnapshot(normalized, detail);
   }
 
@@ -633,7 +661,8 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
   @override
   Widget build(BuildContext context) {
     final list = RepaintBoundary(key: _listBoundary, child: _buildList());
-    final wantsDetail = _selectedId != null || _detail != null || _detailLoading;
+    final wantsDetail =
+        _selectedId != null || _detail != null || _detailLoading;
     if (!wantsDetail) {
       return list;
     }
@@ -666,42 +695,42 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
 
   Widget _buildDetail() {
     return _DetailView(
-        loading: _detailLoading,
-        detail: _detail,
-        previewAdded: _previewAdded,
-        previewRemoved: _previewRemoved,
-        previewCheck: _previewCheck,
-        previewKeep: _previewKeep,
-        mark: _detailMark,
-        onBack: _backToList,
-        onSelectMark: (mark) {
-          _detailMark = mark;
-        },
-        onExport: _exportDetail,
-        canWrite: widget.controller.canWriteToPractice,
-        writeAllCount: _detail == null
-            ? 0
-            : widget.controller.writeAllCount(_detail!.rows, runId: _selectedId),
-        isWritten: (row) => widget.controller.wasWritten(row, runId: _selectedId),
-        writtenEarlier: (row) =>
-            widget.controller.writtenEarlier(row, runId: _selectedId),
-        writeNote: widget.controller.writeStatus.isNotEmpty
-            ? widget.controller.writeStatus
-            : widget.controller.writeBlockedNote,
-        onWriteAll: () {
-          final detail = _detail;
-          if (detail != null) {
-            widget.controller.writeAll(detail.rows, runId: _selectedId);
-          }
-        },
-        onWriteOne: (row) => widget.controller.writeOne(row, runId: _selectedId),
-        onDelete: () {
-          final id = _selectedId;
-          if (id != null) {
-            _deleteRun(id);
-          }
-        },
-      );
+      loading: _detailLoading,
+      detail: _detail,
+      previewAdded: _previewAdded,
+      previewRemoved: _previewRemoved,
+      previewCheck: _previewCheck,
+      previewKeep: _previewKeep,
+      mark: _detailMark,
+      onBack: _backToList,
+      onSelectMark: (mark) {
+        _detailMark = mark;
+      },
+      onExport: _exportDetail,
+      canWrite: widget.controller.canWriteToPractice,
+      writeAllCount: _detail == null
+          ? 0
+          : widget.controller.writeAllCount(_detail!.rows, runId: _selectedId),
+      isWritten: (row) => widget.controller.wasWritten(row, runId: _selectedId),
+      writtenEarlier: (row) =>
+          widget.controller.writtenEarlier(row, runId: _selectedId),
+      writeNote: widget.controller.writeStatus.isNotEmpty
+          ? widget.controller.writeStatus
+          : widget.controller.writeBlockedNote,
+      onWriteAll: () {
+        final detail = _detail;
+        if (detail != null) {
+          widget.controller.writeAll(detail.rows, runId: _selectedId);
+        }
+      },
+      onWriteOne: (row) => widget.controller.writeOne(row, runId: _selectedId),
+      onDelete: () {
+        final id = _selectedId;
+        if (id != null) {
+          _deleteRun(id);
+        }
+      },
+    );
   }
 
   Widget _buildList() {
@@ -784,33 +813,33 @@ class _HistoryPageState extends State<HistoryPage> with SingleTickerProviderStat
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : items.isEmpty
-                      ? const Center(
-                          child: Text(
-                            'No saved compares yet. Run compare on the Compare page.',
-                            style: TextStyle(color: tsMuted, fontSize: 14),
-                          ),
-                        )
-                      : _tableView
-                          ? _HistoryTable(
-                              items: items,
-                              savedLabel: _fmtSaved,
-                              rangeLabel: _fmtRange,
-                              onOpen: _openRun,
-                            )
-                          : ListView.separated(
-                          itemCount: items.length,
-                          separatorBuilder: (context, index) =>
-                              const SizedBox(height: 8),
-                          itemBuilder: (context, index) {
-                            final item = items[index];
-                            return _HistoryCard(
-                              summary: item,
-                              runLabel: _fmtSaved(item),
-                              rangeLabel: _fmtRange(item),
-                              onTap: () => _openRun(item),
-                            );
-                          },
-                        ),
+                  ? const Center(
+                      child: Text(
+                        'No saved compares yet. Run compare on the Compare page.',
+                        style: TextStyle(color: tsMuted, fontSize: 14),
+                      ),
+                    )
+                  : _tableView
+                  ? _HistoryTable(
+                      items: items,
+                      savedLabel: _fmtSaved,
+                      rangeLabel: _fmtRange,
+                      onOpen: _openRun,
+                    )
+                  : ListView.separated(
+                      itemCount: items.length,
+                      separatorBuilder: (context, index) =>
+                          const SizedBox(height: 8),
+                      itemBuilder: (context, index) {
+                        final item = items[index];
+                        return _HistoryCard(
+                          summary: item,
+                          runLabel: _fmtSaved(item),
+                          rangeLabel: _fmtRange(item),
+                          onTap: () => _openRun(item),
+                        );
+                      },
+                    ),
             ),
           ],
         ),
@@ -867,10 +896,8 @@ class _FilterPanel extends StatelessWidget {
                     value: branches.contains(branch) ? branch : 'All',
                     items: branches
                         .map(
-                          (name) => DropdownMenuItem(
-                            value: name,
-                            child: Text(name),
-                          ),
+                          (name) =>
+                              DropdownMenuItem(value: name, child: Text(name)),
                         )
                         .toList(),
                     onChanged: (value) {
@@ -935,10 +962,7 @@ class _FilterPanel extends StatelessWidget {
               ),
             ),
           ),
-          TextButton(
-            onPressed: onClear,
-            child: const Text('Clear filters'),
-          ),
+          TextButton(onPressed: onClear, child: const Text('Clear filters')),
         ],
       ),
     );
@@ -1006,6 +1030,10 @@ class _HistoryTable extends StatefulWidget {
 }
 
 class _HistoryTableState extends State<_HistoryTable> {
+  static const double _minTableWidth = 1140;
+  static const double _headerHeight = 44;
+  static const double _rowHeight = 48;
+
   final ScrollController _horizontal = ScrollController();
   final ScrollController _vertical = ScrollController();
 
@@ -1027,6 +1055,9 @@ class _HistoryTableState extends State<_HistoryTable> {
       clipBehavior: Clip.antiAlias,
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final width = constraints.maxWidth > _minTableWidth
+              ? constraints.maxWidth
+              : _minTableWidth;
           return Scrollbar(
             controller: _horizontal,
             thumbVisibility: true,
@@ -1035,67 +1066,220 @@ class _HistoryTableState extends State<_HistoryTable> {
               controller: _horizontal,
               scrollDirection: Axis.horizontal,
               child: SizedBox(
+                width: width,
                 height: constraints.maxHeight,
-                child: Scrollbar(
-                  controller: _vertical,
-                  thumbVisibility: true,
-                  child: SingleChildScrollView(
-                    controller: _vertical,
-                    primary: false,
-                    child: DataTable(
-                      showCheckboxColumn: false,
-                      headingRowColor: const WidgetStatePropertyAll(tsGreen),
-                      headingTextStyle: const TextStyle(
-                        color: tsWhite,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
+                child: Column(
+                  children: [
+                    const _HistoryTableHeader(height: _headerHeight),
+                    Expanded(
+                      child: Scrollbar(
+                        controller: _vertical,
+                        thumbVisibility: true,
+                        child: ListView.builder(
+                          controller: _vertical,
+                          primary: false,
+                          itemExtent: _rowHeight,
+                          itemCount: widget.items.length,
+                          addAutomaticKeepAlives: false,
+                          itemBuilder: (context, index) {
+                            final item = widget.items[index];
+                            return _HistoryTableRow(
+                              item: item,
+                              savedLabel: widget.savedLabel(item),
+                              rangeLabel: widget.rangeLabel(item),
+                              onOpen: () => widget.onOpen(item),
+                            );
+                          },
+                        ),
                       ),
-                      columns: const [
-                        DataColumn(label: Text('Run date')),
-                        DataColumn(label: Text('Branch and company')),
-                        DataColumn(label: Text('Period')),
-                        DataColumn(label: Text('Add'), numeric: true),
-                        DataColumn(label: Text('Check manually'), numeric: true),
-                        DataColumn(label: Text('Removed'), numeric: true),
-                        DataColumn(label: Text('No change'), numeric: true),
-                        DataColumn(label: Text('Rows'), numeric: true),
-                        DataColumn(label: Text('')),
-                      ],
-                      rows: [
-                        for (final item in widget.items)
-                          DataRow(
-                            onSelectChanged: (_) => widget.onOpen(item),
-                            cells: [
-                              DataCell(Text(widget.savedLabel(item))),
-                              DataCell(
-                                Text(
-                                  item.company.isEmpty
-                                      ? (item.branch.isEmpty ? '—' : item.branch)
-                                      : '${item.branch}  ·  ${item.company}',
-                                ),
-                              ),
-                              DataCell(Text(widget.rangeLabel(item))),
-                              DataCell(Text('${item.added}')),
-                              DataCell(Text('${item.check}')),
-                              DataCell(Text('${item.removed}')),
-                              DataCell(Text('${item.keep}')),
-                              DataCell(Text('${item.rowCount}')),
-                              DataCell(
-                                TextButton(
-                                  onPressed: () => widget.onOpen(item),
-                                  child: const Text('Open'),
-                                ),
-                              ),
-                            ],
-                          ),
-                      ],
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _HistoryTableHeader extends StatelessWidget {
+  const _HistoryTableHeader({required this.height});
+
+  final double height;
+
+  static const _style = TextStyle(
+    color: tsWhite,
+    fontSize: 12,
+    fontWeight: FontWeight.w700,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: height,
+      color: tsGreen,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: const Row(
+        children: [
+          SizedBox(width: 165, child: Text('Run date', style: _style)),
+          SizedBox(width: 12),
+          Expanded(child: Text('Branch and company', style: _style)),
+          SizedBox(width: 12),
+          SizedBox(width: 185, child: Text('Period', style: _style)),
+          SizedBox(width: 12),
+          SizedBox(
+            width: 68,
+            child: Text('Add', textAlign: TextAlign.right, style: _style),
+          ),
+          SizedBox(width: 12),
+          SizedBox(
+            width: 108,
+            child: Text(
+              'Check manually',
+              textAlign: TextAlign.right,
+              style: _style,
+            ),
+          ),
+          SizedBox(width: 12),
+          SizedBox(
+            width: 74,
+            child: Text('Removed', textAlign: TextAlign.right, style: _style),
+          ),
+          SizedBox(width: 12),
+          SizedBox(
+            width: 80,
+            child: Text('No change', textAlign: TextAlign.right, style: _style),
+          ),
+          SizedBox(width: 12),
+          SizedBox(
+            width: 68,
+            child: Text('Rows', textAlign: TextAlign.right, style: _style),
+          ),
+          SizedBox(width: 12),
+          SizedBox(width: 72),
+        ],
+      ),
+    );
+  }
+}
+
+class _HistoryTableRow extends StatelessWidget {
+  const _HistoryTableRow({
+    required this.item,
+    required this.savedLabel,
+    required this.rangeLabel,
+    required this.onOpen,
+  });
+
+  final HistoryRunSummary item;
+  final String savedLabel;
+  final String rangeLabel;
+  final VoidCallback onOpen;
+
+  static const _cellStyle = TextStyle(color: tsInk, fontSize: 13);
+
+  @override
+  Widget build(BuildContext context) {
+    final branchCompany = item.company.isEmpty
+        ? (item.branch.isEmpty ? '—' : item.branch)
+        : '${item.branch}  ·  ${item.company}';
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onOpen,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: tsLine)),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 165,
+                child: Text(
+                  savedLabel,
+                  style: _cellStyle,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  branchCompany,
+                  style: _cellStyle,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 185,
+                child: Text(
+                  rangeLabel,
+                  style: _cellStyle,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 68,
+                child: Text(
+                  '${item.added}',
+                  textAlign: TextAlign.right,
+                  style: _cellStyle,
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 108,
+                child: Text(
+                  '${item.check}',
+                  textAlign: TextAlign.right,
+                  style: _cellStyle,
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 74,
+                child: Text(
+                  '${item.removed}',
+                  textAlign: TextAlign.right,
+                  style: _cellStyle,
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 80,
+                child: Text(
+                  '${item.keep}',
+                  textAlign: TextAlign.right,
+                  style: _cellStyle,
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 68,
+                child: Text(
+                  '${item.rowCount}',
+                  textAlign: TextAlign.right,
+                  style: _cellStyle,
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 72,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: onOpen,
+                    child: const Text('Open'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1171,11 +1355,27 @@ class _HistoryCard extends StatelessWidget {
                 spacing: 10,
                 runSpacing: 6,
                 children: [
-                  _CountChip(label: statusAddedLabel, value: summary.added, color: tsGreen),
+                  _CountChip(
+                    label: statusAddedLabel,
+                    value: summary.added,
+                    color: tsGreen,
+                  ),
                   if (summary.removed > 0)
-                    _CountChip(label: statusRemoved, value: summary.removed, color: tsRed),
-                  _CountChip(label: statusCheck, value: summary.check, color: tsAmber),
-                  _CountChip(label: statusKeep, value: summary.keep, color: tsMuted),
+                    _CountChip(
+                      label: statusRemoved,
+                      value: summary.removed,
+                      color: tsRed,
+                    ),
+                  _CountChip(
+                    label: statusCheck,
+                    value: summary.check,
+                    color: tsAmber,
+                  ),
+                  _CountChip(
+                    label: statusKeep,
+                    value: summary.keep,
+                    color: tsMuted,
+                  ),
                   _CountChip(
                     label: 'Rows',
                     value: summary.rowCount,
@@ -1268,7 +1468,8 @@ class _DetailView extends StatefulWidget {
   State<_DetailView> createState() => _DetailViewState();
 }
 
-class _DetailViewState extends State<_DetailView> with SingleTickerProviderStateMixin {
+class _DetailViewState extends State<_DetailView>
+    with SingleTickerProviderStateMixin {
   static const List<String> _markOrder = [
     statusAdded,
     statusRemoved,
@@ -1406,7 +1607,9 @@ class _DetailViewState extends State<_DetailView> with SingleTickerProviderState
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _incoming != arrived || _markSlide.status != AnimationStatus.completed) {
+      if (!mounted ||
+          _incoming != arrived ||
+          _markSlide.status != AnimationStatus.completed) {
         return;
       }
       setState(() {
@@ -1460,7 +1663,9 @@ class _DetailViewState extends State<_DetailView> with SingleTickerProviderState
                   ),
                   icon: const Icon(Icons.save_outlined, size: 18),
                   label: Text(
-                    widget.loading ? 'Write all' : 'Write all (${widget.writeAllCount})',
+                    widget.loading
+                        ? 'Write all'
+                        : 'Write all (${widget.writeAllCount})',
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1481,16 +1686,16 @@ class _DetailViewState extends State<_DetailView> with SingleTickerProviderState
                   ),
               ],
             ),
-              if (widget.writeNote.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  widget.writeNote,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: tsMuted, fontSize: 12),
-                ),
-              ],
-              const SizedBox(height: 10),
+            if (widget.writeNote.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                widget.writeNote,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: tsMuted, fontSize: 12),
+              ),
+            ],
+            const SizedBox(height: 10),
             _DetailTabs(
               added: widget.detail?.added ?? widget.previewAdded,
               removed: widget.detail?.removed ?? widget.previewRemoved,
@@ -1530,7 +1735,9 @@ class _DetailViewState extends State<_DetailView> with SingleTickerProviderState
     return AnimatedBuilder(
       animation: _markSlide,
       builder: (context, _) {
-        final t = _holdAtStart ? 0.0 : Curves.easeOutQuart.transform(_markSlide.value);
+        final t = _holdAtStart
+            ? 0.0
+            : Curves.easeOutQuart.transform(_markSlide.value);
         final moving = t > 0.001 && t < 0.999;
         return ClipRect(
           child: Stack(
@@ -1539,7 +1746,10 @@ class _DetailViewState extends State<_DetailView> with SingleTickerProviderState
               FractionalTranslation(
                 translation: Offset(-dir * t, 0),
                 transformHitTests: false,
-                child: IgnorePointer(ignoring: moving || t > 0.001, child: shown),
+                child: IgnorePointer(
+                  ignoring: moving || t > 0.001,
+                  child: shown,
+                ),
               ),
               FractionalTranslation(
                 translation: Offset(dir * (1 - t), 0),
@@ -1646,9 +1856,7 @@ class _DetailTabs extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                   fontSize: 12,
                 ),
-                side: BorderSide(
-                  color: selected == tab.$1 ? tsGreen : tsLine,
-                ),
+                side: BorderSide(color: selected == tab.$1 ? tsGreen : tsLine),
                 backgroundColor: tsWhite,
                 visualDensity: VisualDensity.compact,
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1659,4 +1867,3 @@ class _DetailTabs extends StatelessWidget {
     );
   }
 }
-

@@ -90,7 +90,14 @@ class Win32Window {
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
 
+  // Size the Flutter view to the current client area.
+  void FitChildToClient();
+
   bool quit_on_close_ = false;
+
+  // True while the user is dragging a border. The rounded region is put back
+  // when the drag ends.
+  bool in_size_loop_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

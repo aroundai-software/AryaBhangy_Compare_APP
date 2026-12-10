@@ -53,7 +53,7 @@ try {
   Pop-Location
 }
 
-$package = Join-Path $root "dist\AryabhangyCompare-3.0.1.msix"
+$package = Join-Path $root "dist\AryabhangyCompare-3.0.2.msix"
 if (-not (Test-Path $package)) {
   throw "The package was not written."
 }

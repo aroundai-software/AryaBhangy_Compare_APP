@@ -82,7 +82,7 @@ class _LegacyTopBar extends StatelessWidget {
             ),
             alignment: Alignment.center,
             child: const Text(
-              'A',
+              'r',
               style: TextStyle(
                 color: tsWhite,
                 fontWeight: FontWeight.w700,
@@ -92,7 +92,7 @@ class _LegacyTopBar extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           const Text(
-            'Arya Bhangy',
+            'Reconix',
             style: TextStyle(
               color: tsWhite,
               fontWeight: FontWeight.w700,
@@ -126,26 +126,16 @@ class _HeaderRow extends StatelessWidget {
         ? 'Tally online — no company'
         : company;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         const Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Job Cards compare',
-                style: TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w700,
-                  color: tsInk,
-                ),
-              ),
-              SizedBox(height: 4),
-              Text(
-                'Match Tracksheet Job Cards with Tally Hirise bills, then export Excel for hand update.',
-                style: TextStyle(color: tsMuted, fontSize: 13),
-              ),
-            ],
+          child: Text(
+            'Job Cards compare',
+            style: TextStyle(
+              fontSize: 26,
+              fontWeight: FontWeight.w700,
+              color: tsInk,
+            ),
           ),
         ),
         Container(

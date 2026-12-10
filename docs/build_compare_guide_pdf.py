@@ -30,7 +30,7 @@ pdfmetrics.registerFontFamily(
     boldItalic="TimesNewRoman-Bold",
 )
 
-OUT = Path(__file__).resolve().parent / "Aryabhangy_Compare_Guide_3.0.1.pdf"
+OUT = Path(__file__).resolve().parent / "Aryabhangy_Compare_Guide_3.0.2.pdf"
 
 PAGE_W, PAGE_H = A4
 LEFT = 20 * mm
@@ -266,8 +266,8 @@ def reason_table():
 
 def story():
     flow = [
-        P("Aryabhangy Compare and the demo Tracksheet", "title"),
-        P("Version 3.0.1", "version"),
+        P("Reconix and the demo Tracksheet", "title"),
+        P("Version 3.0.2", "version"),
         P(
             "Do these steps in this order the first time. After that, Tally’s ODBC setting stays. "
             "Each day, start from “Bring the latest job cards into the demo”."
@@ -301,7 +301,7 @@ def story():
         ),
         Spacer(1, 6),
         P("3. Set up the app", "heading"),
-        P("Open <b>Aryabhangy Compare</b>. Go to <b>Settings</b>."),
+        P("Open <b>Reconix</b>. Go to <b>Settings</b>."),
         *numbered(
             [
                 "<b>Tally port.</b> Type the same port number you set in Tally. If Tally shows 9000, type 9000.",
@@ -432,7 +432,7 @@ def main():
         rightMargin=RIGHT,
         topMargin=TOP,
         bottomMargin=BOTTOM,
-        title="Aryabhangy Compare and the demo Tracksheet",
+        title="Reconix and the demo Tracksheet",
         author="Arya Bhangy Motors",
     )
     frame = Frame(LEFT, BOTTOM, CONTENT_W, PAGE_H - TOP - BOTTOM, showBoundary=0)
