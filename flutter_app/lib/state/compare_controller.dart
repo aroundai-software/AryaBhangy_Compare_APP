@@ -110,6 +110,50 @@ bool _savedAfter(DateTime? candidate, DateTime? current) {
   return candidate.isAfter(current);
 }
 
+class VasLedgerRow {
+  const VasLedgerRow({
+    required this.id,
+    required this.ledgerName,
+    required this.vasName,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String ledgerName;
+  final String vasName;
+  final String updatedAt;
+}
+
+class _VasSave {
+  _VasSave({
+    required this.clientId,
+    required this.ledgerName,
+    required this.vasName,
+    required this.updatedAt,
+    this.previous,
+  });
+
+  String clientId;
+  String ledgerName;
+  String vasName;
+  String sentLedger = '';
+  String sentVas = '';
+  bool inFlight = false;
+  bool cancel = false;
+  final String updatedAt;
+  final VasLedgerRow? previous;
+}
+
+String _cleanVasText(String value) => value.trim().replaceAll(RegExp(r'\s+'), ' ');
+
+String _foldVas(String value) => _cleanVasText(value).toLowerCase();
+
+bool _vasSaveRejected(String note) {
+  return note == 'That ledger is already on the list.' ||
+      note == 'Type the Tally ledger and the Tracksheet VAS.' ||
+      note == 'That ledger is not on the list.';
+}
+
 class CompareController extends ChangeNotifier {
   CompareController({PythonBridge? bridge, ResultStore? store, SettingsStore? settings})
       : _bridge = bridge ?? PythonBridge(),
@@ -148,6 +192,14 @@ class CompareController extends ChangeNotifier {
   Map<String, String> voucherTypeAliases = {};
   String voucherTypesCompany = '';
   bool loadingVoucherTypes = false;
+  bool loadingVasLedgers = false;
+  bool vasLedgersReady = false;
+  List<VasLedgerRow> vasLedgers = const [];
+  final Map<String, _VasSave> _vasSaves = {};
+  final Map<String, VasLedgerRow> _vasRemoves = {};
+  int _vasClientSeq = 0;
+  List<String> vasLedgerWords = const [];
+  String vasLedgerNote = '';
   Set<String> draftVoucherTypes = {};
   bool writing = false;
   String writeStatus = '';
@@ -231,6 +283,7 @@ class CompareController extends ChangeNotifier {
       }
       _bridge.send(const {'cmd': 'ping'});
       _bridge.send(const {'cmd': 'branches.load'});
+      _bridge.send(const {'cmd': 'vas_ledgers.load', 'action': 'list'});
       if (result == null) {
         status = 'Ready. Open a company in Tally, then run compare.';
       }
@@ -583,6 +636,236 @@ class CompareController extends ChangeNotifier {
     fromDate = start;
     toDate = today;
     return runCompare();
+  }
+
+  void loadVasLedgers() {
+    if (!vasLedgersReady) {
+      loadingVasLedgers = true;
+      notifyListeners();
+    }
+    _bridge.send(const {'cmd': 'vas_ledgers.load', 'action': 'list'});
+  }
+
+  /// Empty text or a ledger already on the list. Null when Save can go ahead.
+  String? vasLedgerProblem({
+    required String id,
+    required String ledgerName,
+    required String vasName,
+  }) {
+    final name = _cleanVasText(ledgerName);
+    final word = _cleanVasText(vasName);
+    if (name.isEmpty || word.isEmpty) {
+      return 'Type the Tally ledger and the Tracksheet VAS.';
+    }
+    final folded = _foldVas(name);
+    final duplicate = vasLedgers.any(
+      (row) => row.id != id && _foldVas(row.ledgerName) == folded,
+    );
+    if (duplicate) {
+      return 'That ledger is already on the list.';
+    }
+    return null;
+  }
+
+  void saveVasLedger({
+    required String id,
+    required String ledgerName,
+    required String vasName,
+  }) {
+    final problem = vasLedgerProblem(id: id, ledgerName: ledgerName, vasName: vasName);
+    if (problem != null) {
+      vasLedgerNote = problem;
+      notifyListeners();
+      return;
+    }
+    final name = _cleanVasText(ledgerName);
+    final word = _cleanVasText(vasName);
+    final clientId = id.isEmpty ? _newVasClientId() : id;
+    final folded = _foldVas(name);
+    final existing = _vasSaves[clientId];
+    if (existing != null && existing.inFlight) {
+      existing.ledgerName = name;
+      existing.vasName = word;
+    } else {
+      VasLedgerRow? previous;
+      for (final row in vasLedgers) {
+        if (row.id == clientId) {
+          previous = row;
+          break;
+        }
+      }
+      final save = existing ??
+          _VasSave(
+            clientId: clientId,
+            ledgerName: name,
+            vasName: word,
+            updatedAt: DateTime.now().toIso8601String(),
+            previous: previous,
+          );
+      save.ledgerName = name;
+      save.vasName = word;
+      save.sentLedger = name;
+      save.sentVas = word;
+      save.inFlight = true;
+      _vasSaves[clientId] = save;
+      _sendVasSave(save, serverId: id);
+    }
+    vasLedgerNote = '';
+    vasLedgersReady = true;
+    vasLedgers = _withPending([
+      for (final row in vasLedgers)
+        if (row.id != clientId && _foldVas(row.ledgerName) != folded) row,
+    ]);
+    notifyListeners();
+  }
+
+  String _newVasClientId() {
+    _vasClientSeq += 1;
+    return 'local-$_vasClientSeq-${DateTime.now().microsecondsSinceEpoch}';
+  }
+
+  void _sendVasSave(_VasSave save, {required String serverId}) {
+    _bridge.send({
+      'cmd': 'vas_ledgers.load',
+      'action': 'save',
+      'id': serverId,
+      'client_id': save.clientId,
+      'ledger_name': save.ledgerName,
+      'vas_name': save.vasName,
+    });
+  }
+
+  List<VasLedgerRow> _withPending(List<VasLedgerRow> rows) {
+    bool covered(VasLedgerRow row) {
+      if (_vasRemoves.containsKey(row.id)) {
+        return true;
+      }
+      for (final removed in _vasRemoves.values) {
+        if (_foldVas(removed.ledgerName) == _foldVas(row.ledgerName)) {
+          return true;
+        }
+      }
+      for (final save in _vasSaves.values) {
+        if (save.cancel) {
+          continue;
+        }
+        if (row.id == save.clientId || _foldVas(row.ledgerName) == _foldVas(save.ledgerName)) {
+          return true;
+        }
+        if (save.sentLedger.isNotEmpty && _foldVas(row.ledgerName) == _foldVas(save.sentLedger)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    final merged = <VasLedgerRow>[
+      for (final row in rows)
+        if (!covered(row)) row,
+    ];
+    final seen = merged.map((row) => _foldVas(row.ledgerName)).toSet();
+    for (final save in _vasSaves.values) {
+      if (save.cancel || _vasRemoves.containsKey(save.clientId)) {
+        continue;
+      }
+      if (seen.add(_foldVas(save.ledgerName))) {
+        merged.add(
+          VasLedgerRow(
+            id: save.clientId,
+            ledgerName: save.ledgerName,
+            vasName: save.vasName,
+            updatedAt: save.updatedAt,
+          ),
+        );
+      }
+    }
+    merged.sort((a, b) => _foldVas(a.ledgerName).compareTo(_foldVas(b.ledgerName)));
+    return merged;
+  }
+
+  String? _serverVasId(List<VasLedgerRow> rows, String ledger) {
+    final folded = _foldVas(ledger);
+    for (final row in rows) {
+      if (_foldVas(row.ledgerName) == folded && !row.id.startsWith('local-')) {
+        return row.id;
+      }
+    }
+    for (final row in rows) {
+      if (_foldVas(row.ledgerName) == folded) {
+        return row.id;
+      }
+    }
+    return null;
+  }
+
+  void removeVasLedger(String id) {
+    VasLedgerRow? row;
+    for (final item in vasLedgers) {
+      if (item.id == id) {
+        row = item;
+        break;
+      }
+    }
+    if (row == null) {
+      return;
+    }
+    final save = _vasSaves[id];
+    if (save != null && save.inFlight) {
+      save.cancel = true;
+    } else {
+      _vasSaves.remove(id);
+    }
+    _vasRemoves[id] = row;
+    vasLedgerNote = '';
+    vasLedgers = _withPending([
+      for (final item in vasLedgers)
+        if (item.id != id) item,
+    ]);
+    notifyListeners();
+    if (save != null && save.inFlight) {
+      return;
+    }
+    _bridge.send({
+      'cmd': 'vas_ledgers.load',
+      'action': 'remove',
+      'id': id,
+      'client_id': id,
+    });
+  }
+
+  List<VasLedgerRow> _vasRows(Object? raw) {
+    if (raw is! List) {
+      return vasLedgers;
+    }
+    final rows = <VasLedgerRow>[];
+    for (final item in raw) {
+      if (item is! Map) {
+        continue;
+      }
+      rows.add(
+        VasLedgerRow(
+          id: (item['id'] ?? '').toString(),
+          ledgerName: (item['ledger_name'] ?? '').toString(),
+          vasName: (item['vas_name'] ?? '').toString(),
+          updatedAt: (item['updated_at'] ?? '').toString(),
+        ),
+      );
+    }
+    return rows;
+  }
+
+  List<String> _textList(Object? raw) {
+    if (raw is! List) {
+      return const [];
+    }
+    final names = <String>[];
+    for (final item in raw) {
+      final text = item.toString().trim();
+      if (text.isNotEmpty && !names.contains(text)) {
+        names.add(text);
+      }
+    }
+    return names;
   }
 
   String? _syncBranch() {
@@ -954,6 +1237,86 @@ class CompareController extends ChangeNotifier {
         break;
       case 'settings.applied':
         _acceptSaveSite(event['save_site'] == true);
+        break;
+      case 'vas_ledgers.loaded':
+        loadingVasLedgers = false;
+        vasLedgersReady = true;
+        final note = (event['note'] ?? '').toString();
+        final clientId = (event['client_id'] ?? '').toString();
+        var rows = _vasRows(event['rows']);
+        final save = clientId.isEmpty ? null : _vasSaves[clientId];
+        if (save != null && save.cancel) {
+          _vasSaves.remove(clientId);
+          if (_vasSaveRejected(note)) {
+            _vasRemoves.remove(clientId);
+            vasLedgerNote = note;
+          } else {
+            final serverId = _serverVasId(rows, save.sentLedger) ?? clientId;
+            final removed = _vasRemoves.remove(clientId);
+            if (removed != null) {
+              _vasRemoves[serverId] = VasLedgerRow(
+                id: serverId,
+                ledgerName: removed.ledgerName,
+                vasName: removed.vasName,
+                updatedAt: removed.updatedAt,
+              );
+            }
+            _bridge.send({
+              'cmd': 'vas_ledgers.load',
+              'action': 'remove',
+              'id': serverId,
+              'client_id': serverId,
+            });
+          }
+        } else if (_vasRemoves.containsKey(clientId)) {
+          final removed = _vasRemoves.remove(clientId);
+          if (_vasSaveRejected(note)) {
+            if (removed != null && !rows.any((row) => row.id == removed.id)) {
+              rows = [...rows, removed];
+            }
+            vasLedgerNote = note;
+          } else {
+            rows = [
+              for (final row in rows)
+                if (row.id != clientId) row,
+            ];
+            if (note.isNotEmpty) {
+              vasLedgerNote = note;
+            }
+          }
+        } else if (save != null) {
+          if (_vasSaveRejected(note)) {
+            _vasSaves.remove(clientId);
+            if (save.previous != null && !rows.any((row) => row.id == save.previous!.id)) {
+              rows = [...rows, save.previous!];
+            }
+            vasLedgerNote = note;
+          } else if (save.ledgerName != save.sentLedger || save.vasName != save.sentVas) {
+            final serverId = _serverVasId(rows, save.sentLedger);
+            if (serverId != null && serverId != save.clientId) {
+              _vasSaves.remove(save.clientId);
+              save.clientId = serverId;
+              _vasSaves[serverId] = save;
+            }
+            save.sentLedger = save.ledgerName;
+            save.sentVas = save.vasName;
+            vasLedgerNote = note;
+            _sendVasSave(
+              save,
+              serverId: save.clientId.startsWith('local-') ? '' : save.clientId,
+            );
+          } else {
+            _vasSaves.remove(clientId);
+            vasLedgerNote = note;
+          }
+        } else if (clientId.isNotEmpty || note.isNotEmpty) {
+          vasLedgerNote = note;
+        }
+        vasLedgers = _withPending(rows);
+        final words = _textList(event['words']);
+        if (words.isNotEmpty) {
+          vasLedgerWords = words;
+        }
         break;
       case 'settings.checked':
         checkingConnection = false;

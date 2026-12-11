@@ -5,9 +5,16 @@ import '../state/compare_controller.dart';
 import 'theme.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.controller});
+  const SettingsPage({
+    super.key,
+    required this.controller,
+    this.onOpenVasLedgers,
+    this.onHome,
+  });
 
   final CompareController controller;
+  final VoidCallback? onOpenVasLedgers;
+  final VoidCallback? onHome;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -52,22 +59,32 @@ class _SettingsPageState extends State<SettingsPage> {
           });
         }
         final saveNote = practice
-            ? 'When this is on, Write can fill Bill #, Labour, Spares, Total, and VAS on this website. On the demo Tracksheet it also fills Bill Date and Tally Checked.'
+            ? 'Write can fill Bill #, Labour, Spares, Total and VAS. On the demo Tracksheet it also fills Bill Date and Tally Checked.'
             : controller.liveWebsite
                 ? 'Saving stays off until the update token is in the app.'
                 : 'Saving stays off for this address.';
-        return Column(
-          children: [
-            Expanded(
-              child: Align(
-          alignment: Alignment.topCenter,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 28, 24, 16),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        final connected = controller.tallyOnline && !controller.checkingConnection;
+        final connectionProblem = controller.connectionNote.contains('Unable') ||
+            controller.connectionNote.toLowerCase().contains('could not');
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(28, 22, 28, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
                 children: [
+                  if (widget.onHome != null) ...[
+                    OutlinedButton.icon(
+                      onPressed: widget.onHome,
+                      style: glassLook(
+                        foreground: tsGreen,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.arrow_back, size: 18),
+                      label: const Text('Back'),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
                   const Text(
                     'Settings',
                     style: TextStyle(
@@ -76,105 +93,154 @@ class _SettingsPageState extends State<SettingsPage> {
                       color: tsInk,
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Choose the Tally port and the Tracksheet website. Compare reads that site. Write saves on that same site when saving is turned on.',
-                    style: TextStyle(color: tsMuted, height: 1.4),
-                  ),
-                  const SizedBox(height: 22),
-                  const _FieldLabel('Tally port'),
-                  TextField(
-                    controller: _port,
-                    enabled: !controller.checkingConnection,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: _decoration(hint: '9000'),
-                    onChanged: (_) => _pushFields(),
-                  ),
-                  const SizedBox(height: 16),
-                  const _FieldLabel('Website'),
-                  TextField(
-                    controller: _website,
-                    enabled: !controller.checkingConnection,
-                    decoration: _decoration(
-                      hint: 'https://example.com',
-                    ),
-                    onChanged: (_) => _pushFields(),
-                  ),
-                  const SizedBox(height: 18),
-                  FilledButton.icon(
-                    onPressed: controller.checkingConnection
-                        ? null
-                        : () {
-                            _pushFields();
-                            controller.checkConnection();
-                          },
+                  const Spacer(),
+                  OutlinedButton(
+                    onPressed: widget.onOpenVasLedgers,
                     style: glassLook(
-                      fill: tsGreen,
-                      foreground: tsWhite,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      visualDensity: VisualDensity.compact,
                     ),
-                    icon: Icon(
-                      controller.checkingConnection
-                          ? Icons.hourglass_top
-                          : Icons.lan_outlined,
-                    ),
-                    label: Text(controller.checkingConnection ? 'Checking…' : 'Check connection'),
-                  ),
-                  if (controller.connectionNote.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      controller.connectionNote,
-                      style: const TextStyle(color: tsInk, height: 1.4),
-                    ),
-                  ],
-                  const SizedBox(height: 22),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: tsWhite,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: tsLine),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Allow saving on the Tracksheet',
-                                style: TextStyle(fontWeight: FontWeight.w600, color: tsInk),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                saveNote,
-                                style: const TextStyle(fontSize: 12, color: tsMuted, height: 1.35),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Switch(
-                          value: practice && controller.allowPracticeSave,
-                          activeThumbColor: tsGreen,
-                          onChanged: practice && !controller.checkingConnection
-                              ? controller.setAllowPracticeSave
-                              : null,
-                        ),
-                      ],
+                    child: const Text(
+                      'VAS Ledger',
+                      style: TextStyle(fontSize: 13),
                     ),
                   ),
-                  const SizedBox(height: 22),
-                  _VoucherTypes(controller: controller),
                 ],
               ),
-            ),
-          ),
+              const SizedBox(height: 16),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      width: 420,
+                      child: Column(
+                        children: [
+                          _Card(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Connection',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    color: tsInk,
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                const _FieldLabel('Tally port'),
+                                TextField(
+                                  controller: _port,
+                                  enabled: !controller.checkingConnection,
+                                  keyboardType: TextInputType.number,
+                                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                                  decoration: _decoration(hint: '9000'),
+                                  onChanged: (_) => _pushFields(),
+                                ),
+                                const SizedBox(height: 14),
+                                const _FieldLabel('Website'),
+                                TextField(
+                                  controller: _website,
+                                  enabled: !controller.checkingConnection,
+                                  decoration: _decoration(hint: 'https://example.com'),
+                                  onChanged: (_) => _pushFields(),
+                                ),
+                                const SizedBox(height: 16),
+                                Wrap(
+                                  spacing: 12,
+                                  runSpacing: 10,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    FilledButton.icon(
+                                      onPressed: controller.checkingConnection
+                                          ? null
+                                          : () {
+                                              _pushFields();
+                                              controller.checkConnection();
+                                            },
+                                      style: glassLook(
+                                        fill: tsGreen,
+                                        foreground: tsWhite,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 12,
+                                        ),
+                                      ),
+                                      icon: Icon(
+                                        controller.checkingConnection
+                                            ? Icons.hourglass_top
+                                            : Icons.lan_outlined,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        controller.checkingConnection
+                                            ? 'Checking…'
+                                            : 'Check connection',
+                                      ),
+                                    ),
+                                    if (connected) const _ConnectedMark(),
+                                  ],
+                                ),
+                                if (!connected &&
+                                    connectionProblem &&
+                                    controller.connectionNote.isNotEmpty) ...[
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    controller.connectionNote,
+                                    style: const TextStyle(color: tsInk, height: 1.35, fontSize: 12),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          _Card(
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Allow saving on the Tracksheet',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          color: tsInk,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        saveNote,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: tsMuted,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Switch(
+                                  value: practice && controller.allowPracticeSave,
+                                  activeThumbColor: tsGreen,
+                                  onChanged: practice && !controller.checkingConnection
+                                      ? controller.setAllowPracticeSave
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(child: _VoucherTypes(controller: controller)),
+                  ],
+                ),
               ),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(24, 8, 24, 22),
-              child: Row(
+              const SizedBox(height: 10),
+              const Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Text(
@@ -196,126 +262,80 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ],
               ),
-            ),
-          ],
+            ],
+          ),
         );
       },
     );
   }
 }
 
-class _VoucherTypes extends StatelessWidget {
-  const _VoucherTypes({required this.controller});
+class _Card extends StatelessWidget {
+  const _Card({required this.child});
 
-  final CompareController controller;
-
-  Future<void> _open(BuildContext context) async {
-    if (controller.company.isEmpty) {
-      return;
-    }
-    controller.loadVoucherTypes();
-    await showDialog<void>(
-      context: context,
-      builder: (context) => _VoucherTypeDialog(controller: controller),
-    );
-  }
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final company = controller.company;
-    final saved = company.isNotEmpty && controller.voucherTypesByCompany.containsKey(company);
-    final savedNames = saved ? controller.shownVoucherTypes(company) : const <String>[];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: tsWhite,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: tsLine),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: child,
+      ),
+    );
+  }
+}
+
+class _ConnectedMark extends StatelessWidget {
+  const _ConnectedMark();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const _FieldLabel('Select voucher types'),
-        Material(
-          color: tsWhite,
-          borderRadius: BorderRadius.circular(8),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: company.isEmpty ? null : () => _open(context),
-            child: InputDecorator(
-              decoration: _decoration(hint: ''),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Select voucher types',
-                      style: TextStyle(color: company.isEmpty ? tsMuted : tsInk),
-                    ),
-                  ),
-                  const Icon(Icons.arrow_drop_down, color: tsMuted),
-                ],
-              ),
-            ),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: Color(0xFF1F8A4C),
+            shape: BoxShape.circle,
+          ),
+          child: SizedBox(width: 8, height: 8),
+        ),
+        SizedBox(width: 6),
+        Text(
+          'Connected',
+          style: TextStyle(
+            color: Color(0xFF1F8A4C),
+            fontWeight: FontWeight.w600,
+            fontSize: 13,
           ),
         ),
-        const SizedBox(height: 8),
-        if (company.isEmpty)
-          const Text(
-            'Open a company in Tally first. The list is for that company only.',
-            style: TextStyle(fontSize: 12, color: tsAmber, height: 1.35, fontWeight: FontWeight.w600),
-          )
-        else if (!saved)
-          Text(
-            'Nothing is saved for $company yet. Select the voucher types and save before comparing.',
-            style: const TextStyle(fontSize: 12, color: tsAmber, height: 1.35, fontWeight: FontWeight.w600),
-          )
-        else if (savedNames.isEmpty)
-          Text(
-            'Nothing is ticked for $company. Select at least one voucher type and save before comparing.',
-            style: const TextStyle(fontSize: 12, color: tsAmber, height: 1.35, fontWeight: FontWeight.w600),
-          )
-        else ...[
-          Text(
-            'Saved for $company',
-            style: const TextStyle(fontSize: 12, color: tsMuted, height: 1.35),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final name in savedNames)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: tsBg,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: tsLine),
-                  ),
-                  child: Text(
-                    name,
-                    style: const TextStyle(color: tsInk, fontSize: 12, height: 1.2),
-                  ),
-                ),
-            ],
-          ),
-        ],
       ],
     );
   }
 }
 
-class _VoucherTypeDialog extends StatefulWidget {
-  const _VoucherTypeDialog({required this.controller});
+class _VoucherTypes extends StatefulWidget {
+  const _VoucherTypes({required this.controller});
 
   final CompareController controller;
 
   @override
-  State<_VoucherTypeDialog> createState() => _VoucherTypeDialogState();
+  State<_VoucherTypes> createState() => _VoucherTypesState();
 }
 
-class _VoucherTypeDialogState extends State<_VoucherTypeDialog> {
+class _VoucherTypesState extends State<_VoucherTypes> {
   late final TextEditingController _search;
-  late final Set<String> _ticks;
 
   @override
   void initState() {
     super.initState();
     _search = TextEditingController();
-    _ticks = widget.controller.dialogVoucherTypeTicks();
   }
 
   @override
@@ -324,18 +344,8 @@ class _VoucherTypeDialogState extends State<_VoucherTypeDialog> {
     super.dispose();
   }
 
-  void _applyAliasTicks() {
-    final pending = <String, String>{};
-    for (final name in _ticks) {
-      final next = widget.controller.voucherTypeListName(name);
-      if (next.isNotEmpty && next != name) {
-        pending[name] = next;
-      }
-    }
-    for (final entry in pending.entries) {
-      _ticks.remove(entry.key);
-      _ticks.add(entry.value);
-    }
+  void _save(Set<String> ticks) {
+    widget.controller.saveVoucherTypes(ticks);
   }
 
   @override
@@ -344,128 +354,190 @@ class _VoucherTypeDialogState extends State<_VoucherTypeDialog> {
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
-        _applyAliasTicks();
+        final company = controller.company;
+        final saved = company.isNotEmpty && controller.voucherTypesByCompany.containsKey(company);
+        final ticks = controller.dialogVoucherTypeTicks();
+        final catalog = controller.availableVoucherTypes.isNotEmpty
+            ? controller.availableVoucherTypes
+            : controller.shownVoucherTypes(company);
         final query = _search.text.trim().toLowerCase();
-        final names = controller.availableVoucherTypes
-            .where((name) => query.isEmpty || name.toLowerCase().contains(query))
-            .toList();
-        return Dialog(
-          backgroundColor: tsWhite,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          child: SizedBox(
-            width: 420,
-            height: 480,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        final matched = catalog
+            .where((name) => query.isEmpty || name.toLowerCase().contains(query));
+        final names = [
+          ...matched.where(ticks.contains),
+          ...matched.where((name) => !ticks.contains(name)),
+        ];
+        return _Card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Voucher types',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: tsInk),
+              ),
+              const SizedBox(height: 4),
+              if (company.isEmpty)
+                const Text(
+                  'Open a company in Tally first. The list is for that company only.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: tsAmber,
+                    height: 1.35,
+                    fontWeight: FontWeight.w600,
+                  ),
+                )
+              else if (!saved)
+                Text(
+                  'Nothing is saved for $company yet. Tick the voucher types to save them.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: tsAmber,
+                    height: 1.35,
+                    fontWeight: FontWeight.w600,
+                  ),
+                )
+              else
+                Text(
+                  'Saved for $company',
+                  style: const TextStyle(fontSize: 12, color: tsMuted, height: 1.35),
+                ),
+              const SizedBox(height: 12),
+              Row(
                 children: [
-                  const Text(
-                    'Select voucher types',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: tsInk),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    controller.company,
-                    style: const TextStyle(fontSize: 12, color: tsMuted, height: 1.3),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Hirise Invoice Service is the job-card bill. A ticked service bill, such as SERVICE BILL -GST, joins the job card. Claim Bill-Labour and Claim Bill-Parts are read onto the Vouchers page only. Leave receipts, journals, and parts sales unticked. SALES-TEFLON-GST, SALES-ANTI-RUST-COATING-GST, and SALES-SAPRES-GST are not read.',
-                    style: TextStyle(fontSize: 12, color: tsMuted, height: 1.35),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _search,
-                    decoration: _decoration(hint: 'Find a voucher type'),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                  const SizedBox(height: 8),
                   Expanded(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: tsLine),
-                      ),
-                      child: controller.loadingVoucherTypes
-                          ? const Center(child: Text('Reading voucher types from Tally…'))
-                          : names.isEmpty
-                              ? Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Text(
-                                      controller.availableVoucherTypes.isEmpty
-                                          ? 'No voucher types were read. Open the company in Tally, then try again.'
-                                          : 'No voucher type matches that search.',
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(color: tsMuted, height: 1.35),
-                                    ),
-                                  ),
-                                )
-                              : ListView.builder(
-                                  itemCount: names.length,
-                                  itemBuilder: (context, index) {
-                                    final name = names[index];
-                                    return CheckboxListTile(
-                                      dense: true,
-                                      value: _ticks.contains(name),
-                                      activeColor: tsGreen,
-                                      title: Text(
-                                        name,
-                                        style: const TextStyle(fontSize: 13, color: tsInk),
-                                      ),
-                                      controlAffinity: ListTileControlAffinity.leading,
-                                      onChanged: (value) {
-                                        setState(() {
-                                          if (value == true) {
-                                            _ticks.add(name);
-                                          } else {
-                                            _ticks.remove(name);
-                                          }
-                                        });
-                                      },
-                                    );
-                                  },
-                                ),
+                    child: TextField(
+                      controller: _search,
+                      decoration: _decoration(hint: 'Search voucher types'),
+                      onChanged: (_) => setState(() {}),
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: controller.loadingVoucherTypes
-                            ? null
-                            : () => controller.loadVoucherTypes(force: true),
-                        child: const Text('Reload'),
-                      ),
-                      const SizedBox(width: 4),
-                      TextButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Cancel'),
-                      ),
-                      const SizedBox(width: 4),
-                      FilledButton(
-                        onPressed: controller.company.isEmpty
-                            ? null
-                            : () {
-                                controller.saveVoucherTypes(_ticks);
-                                Navigator.of(context).pop();
-                              },
-                        style: glassLook(
-                          fill: tsGreen,
-                          foreground: tsWhite,
-                        ),
-                        child: const Text('Save'),
-                      ),
-                    ],
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: company.isEmpty || names.isEmpty
+                        ? null
+                        : () {
+                            final next = controller.dialogVoucherTypeTicks()..addAll(names);
+                            _save(next);
+                          },
+                    style: glassLook(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('Select all'),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: company.isEmpty ? null : () => _save(<String>{}),
+                    style: glassLook(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('Clear'),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: controller.loadingVoucherTypes && names.isEmpty
+                    ? const Center(child: Text('Reading voucher types from Tally…'))
+                    : names.isEmpty
+                        ? Center(
+                            child: Text(
+                              catalog.isEmpty
+                                  ? 'No voucher types were read. Open the company in Tally, then check the connection.'
+                                  : 'No voucher type matches that search.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: tsMuted, height: 1.35),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: (names.length / 2).ceil(),
+                            itemBuilder: (context, index) {
+                              final left = names[index * 2];
+                              final rightIndex = index * 2 + 1;
+                              final right = rightIndex < names.length ? names[rightIndex] : null;
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Row(
+                                  children: [
+                                    Expanded(child: _VoucherTick(
+                                      name: left,
+                                      ticked: ticks.contains(left),
+                                      enabled: company.isNotEmpty,
+                                      onChanged: (value) => _toggle(ticks, left, value),
+                                    )),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: right == null
+                                          ? const SizedBox.shrink()
+                                          : _VoucherTick(
+                                              name: right,
+                                              ticked: ticks.contains(right),
+                                              enabled: company.isNotEmpty,
+                                              onChanged: (value) => _toggle(ticks, right, value),
+                                            ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+              ),
+            ],
           ),
         );
       },
+    );
+  }
+
+  void _toggle(Set<String> ticks, String name, bool? value) {
+    final next = Set<String>.from(ticks);
+    if (value == true) {
+      next.add(name);
+    } else {
+      next.remove(name);
+    }
+    _save(next);
+  }
+}
+
+class _VoucherTick extends StatelessWidget {
+  const _VoucherTick({
+    required this.name,
+    required this.ticked,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String name;
+  final bool ticked;
+  final bool enabled;
+  final ValueChanged<bool?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: tsWhite,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: const BorderSide(color: tsLine),
+      ),
+      child: CheckboxListTile(
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+        value: ticked,
+        activeColor: tsGreen,
+        checkboxShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+        title: Text(
+          name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 13, color: tsInk),
+        ),
+        controlAffinity: ListTileControlAffinity.leading,
+        onChanged: enabled ? onChanged : null,
+      ),
     );
   }
 }

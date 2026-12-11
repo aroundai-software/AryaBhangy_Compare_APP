@@ -34,6 +34,22 @@ constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
 
+// Fallback when the monitor size cannot be read.
+constexpr int kMinWindowWidth = 960;
+constexpr int kMinWindowHeight = 540;
+
+void WindowMinSize(HWND hwnd, LONG* width, LONG* height) {
+  *width = kMinWindowWidth;
+  *height = kMinWindowHeight;
+  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info;
+  info.cbSize = sizeof(MONITORINFO);
+  if (monitor != nullptr && GetMonitorInfo(monitor, &info)) {
+    *width = (info.rcMonitor.right - info.rcMonitor.left) / 2;
+    *height = (info.rcMonitor.bottom - info.rcMonitor.top) / 2;
+  }
+}
+
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
 
@@ -253,12 +269,38 @@ Win32Window::MessageHandler(HWND hwnd,
       RoundWindowCorners(hwnd);
       return 0;
 
+    case WM_GETMINMAXINFO: {
+      auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+      LONG min_w = 0;
+      LONG min_h = 0;
+      WindowMinSize(hwnd, &min_w, &min_h);
+      info->ptMinTrackSize.x = min_w;
+      info->ptMinTrackSize.y = min_h;
+      return 0;
+    }
+
     case WM_SIZE: {
       // A minimized window's client area is the iconic 160x28 size. Resizing
       // the Flutter view to that lays the whole UI out, and restoring lays it
       // out again. Leave the view at its real size until the window is open.
       if (wparam == SIZE_MINIMIZED) {
         return 0;
+      }
+      if (wparam != SIZE_MAXIMIZED && !IsZoomed(hwnd)) {
+        RECT window;
+        GetWindowRect(hwnd, &window);
+        LONG min_w = 0;
+        LONG min_h = 0;
+        WindowMinSize(hwnd, &min_w, &min_h);
+        const int width = window.right - window.left;
+        const int height = window.bottom - window.top;
+        if (width < min_w || height < min_h) {
+          SetWindowPos(hwnd, nullptr, window.left, window.top,
+                       width < min_w ? min_w : width,
+                       height < min_h ? min_h : height,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+          return 0;
+        }
       }
       if (!in_size_loop_) {
         RoundWindowCorners(hwnd);
@@ -299,7 +341,7 @@ Win32Window::MessageHandler(HWND hwnd,
       ScreenToClient(hwnd, &pt);
       RECT rc;
       GetClientRect(hwnd, &rc);
-      const int border = 8;
+      const int border = ResizeBorder();
       const bool left = pt.x < border;
       const bool right = pt.x >= rc.right - border;
       const bool top = pt.y < border;
@@ -340,6 +382,7 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
+  UnsubclassChild();
   OnDestroy();
 
   if (window_handle_) {
@@ -379,9 +422,53 @@ void Win32Window::FitChildToClient() {
   MoveWindow(child_content_, rect.left, rect.top, width, height, TRUE);
 }
 
+int Win32Window::ResizeBorder() const {
+  const UINT dpi = window_handle_ == nullptr ? 96 : GetDpiForWindow(window_handle_);
+  return MulDiv(8, dpi, 96);
+}
+
+LRESULT CALLBACK Win32Window::ChildResizeProc(HWND hwnd,
+                                               UINT message,
+                                               WPARAM wparam,
+                                               LPARAM lparam) noexcept {
+  auto* self = reinterpret_cast<Win32Window*>(GetPropW(hwnd, L"FlutterFrame"));
+  if (self != nullptr && message == WM_NCHITTEST &&
+      self->window_handle_ != nullptr && !IsZoomed(self->window_handle_)) {
+    POINT pt = {static_cast<LONG>(static_cast<short>(LOWORD(lparam))),
+                static_cast<LONG>(static_cast<short>(HIWORD(lparam)))};
+    ScreenToClient(self->window_handle_, &pt);
+    RECT rc;
+    GetClientRect(self->window_handle_, &rc);
+    const int border = self->ResizeBorder();
+    const bool on_edge = pt.x < border || pt.y < border ||
+                         pt.x >= rc.right - border || pt.y >= rc.bottom - border;
+    if (on_edge) {
+      return HTTRANSPARENT;
+    }
+  }
+  if (self != nullptr && self->child_proc_ != nullptr) {
+    return CallWindowProc(self->child_proc_, hwnd, message, wparam, lparam);
+  }
+  return DefWindowProc(hwnd, message, wparam, lparam);
+}
+
+void Win32Window::UnsubclassChild() {
+  if (child_content_ == nullptr || child_proc_ == nullptr) {
+    return;
+  }
+  SetWindowLongPtr(child_content_, GWLP_WNDPROC,
+                   reinterpret_cast<LONG_PTR>(child_proc_));
+  RemovePropW(child_content_, L"FlutterFrame");
+  child_proc_ = nullptr;
+}
+
 void Win32Window::SetChildContent(HWND content) {
+  UnsubclassChild();
   child_content_ = content;
   SetParent(content, window_handle_);
+  SetPropW(content, L"FlutterFrame", this);
+  child_proc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtr(
+      content, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ChildResizeProc)));
   FitChildToClient();
   SetFocus(child_content_);
 }

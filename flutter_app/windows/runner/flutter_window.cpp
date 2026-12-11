@@ -95,7 +95,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
   // Keep these here so the Flutter view cannot put the caption back.
-  if (message == WM_NCCALCSIZE || message == WM_NCHITTEST) {
+  if (message == WM_NCCALCSIZE || message == WM_NCHITTEST ||
+      message == WM_GETMINMAXINFO) {
     return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
   }
 

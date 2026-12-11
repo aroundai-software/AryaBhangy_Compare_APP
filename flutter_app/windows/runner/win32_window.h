@@ -93,6 +93,15 @@ class Win32Window {
   // Size the Flutter view to the current client area.
   void FitChildToClient();
 
+  // The Flutter view covers the client area, so edge hits must pass through
+  // it. HTTRANSPARENT lets the frame return the resize codes.
+  static LRESULT CALLBACK ChildResizeProc(HWND hwnd,
+                                           UINT message,
+                                           WPARAM wparam,
+                                           LPARAM lparam) noexcept;
+  void UnsubclassChild();
+  int ResizeBorder() const;
+
   bool quit_on_close_ = false;
 
   // True while the user is dragging a border. The rounded region is put back
@@ -104,6 +113,9 @@ class Win32Window {
 
   // window handle for hosted content.
   HWND child_content_ = nullptr;
+
+  // Flutter view procedure, restored when the frame is destroyed.
+  WNDPROC child_proc_ = nullptr;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

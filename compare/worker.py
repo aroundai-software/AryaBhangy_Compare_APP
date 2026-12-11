@@ -34,6 +34,7 @@ from compare.normalize import (
 )
 from compare.records import Outcome, VoucherRow
 from compare.report import summary_lines, write_report
+from compare.vas_ledgers import VasLedgerStore
 from compare.session import (
     ALL_BRANCHES,
     branch_guard,
@@ -147,6 +148,9 @@ class Worker:
         if command == "compare.run":
             self._compare(message)
             return
+        if command == "vas_ledgers.load":
+            self._vas_ledgers(message)
+            return
         if command == "report.save":
             self._save(message)
             return
@@ -220,6 +224,40 @@ class Worker:
                     self.emit({"event": "tally.status", "online": online, "company": name})
             self._stop.wait(WATCH_SECONDS)
 
+    def _refresh_vas_ledgers(self):
+        """Download the shared list. Compare still uses the names in the program."""
+        try:
+            VasLedgerStore().list_ledgers()
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+
+    def _vas_ledgers(self, message):
+        action = (message.get("action") or "list").strip()
+        store = VasLedgerStore()
+        try:
+            if action == "save":
+                payload = store.save_ledger(
+                    message.get("ledger_name"),
+                    message.get("vas_name"),
+                    message.get("id") or "",
+                    message.get("client_id") or "",
+                )
+            elif action == "remove":
+                payload = store.remove_ledger(
+                    message.get("id") or "",
+                    message.get("client_id") or "",
+                )
+            else:
+                saved = store.saved_list()
+                if saved is not None:
+                    self.emit({"event": "vas_ledgers.loaded", **saved})
+                payload = store.list_ledgers()
+        except Exception as error:
+            traceback.print_exc(file=sys.stderr)
+            # Keep the copy already on this PC. Never send an empty list on error.
+            payload = store.error_list(error, message.get("client_id") or "")
+        self.emit({"event": "vas_ledgers.loaded", **payload})
+
     def _branches(self):
         names = branch_names()
         matched = company_branch(self._last_company, names) if self._last_company else ""
@@ -288,6 +326,7 @@ class Worker:
             )
             return
         self._busy = True
+        self._refresh_vas_ledgers()
         started = time.perf_counter()
         phase = {
             "tracksheet_s": 0.0,

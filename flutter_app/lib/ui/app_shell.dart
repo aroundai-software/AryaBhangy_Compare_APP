@@ -8,6 +8,7 @@ import 'copyable.dart';
 import 'history_page.dart';
 import 'home_page.dart';
 import 'settings_page.dart';
+import 'vas_ledgers_page.dart';
 import 'reconix_icon.dart';
 import 'theme.dart';
 
@@ -20,8 +21,9 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin {
+class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   int _tab = 0;
+  bool _vasOpen = false;
   int _fromTab = 0;
   String? _historyOpenRunId;
   String? _historyOpenMark;
@@ -31,8 +33,12 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   String? _shownHistoryMark;
   late final AnimationController _pages;
   late final CurvedAnimation _pageSlide;
+  late final AnimationController _vasSlide;
+  late final CurvedAnimation _vasCurve;
   Widget? _homePage;
   Widget? _settingsPage;
+  Widget? _vasPage;
+  final GlobalKey _settingsKey = GlobalKey();
 
   @override
   void initState() {
@@ -43,6 +49,15 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
       value: 1,
     )..addStatusListener(_onPageSettled);
     _pageSlide = CurvedAnimation(parent: _pages, curve: Curves.easeOutQuart);
+    _vasSlide = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    )..addStatusListener(_onVasSettled);
+    _vasCurve = CurvedAnimation(
+      parent: _vasSlide,
+      curve: Curves.easeOutQuart,
+      reverseCurve: Curves.easeOutQuart,
+    );
   }
 
   @override
@@ -51,6 +66,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
     if (oldWidget.controller != widget.controller) {
       _homePage = null;
       _settingsPage = null;
+      _vasPage = null;
     }
   }
 
@@ -60,6 +76,20 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
         _fromTab = _tab;
         _showHistoryOpen();
       });
+    }
+  }
+
+  void _onVasSettled(AnimationStatus status) {
+    if (!mounted) {
+      return;
+    }
+    if (status == AnimationStatus.completed && _vasOpen) {
+      // Refresh after the slide so the move is not hit by a list rebuild.
+      widget.controller.loadVasLedgers();
+      return;
+    }
+    if (status == AnimationStatus.dismissed && _vasOpen) {
+      setState(() => _vasOpen = false);
     }
   }
 
@@ -76,6 +106,9 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
     _pages.removeStatusListener(_onPageSettled);
     _pageSlide.dispose();
     _pages.dispose();
+    _vasSlide.removeStatusListener(_onVasSettled);
+    _vasCurve.dispose();
+    _vasSlide.dispose();
     super.dispose();
   }
 
@@ -105,11 +138,49 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   }
 
   void _selectTab(int index) {
+    if (_vasOpen || _vasSlide.value > 0) {
+      if (index == _tab) {
+        _closeVasLedgers();
+        return;
+      }
+      _vasSlide.value = 0;
+      _vasOpen = false;
+    }
     if (index != 1) {
       _historyOpenRunId = null;
       _historyOpenMark = null;
     }
     _moveTo(index);
+  }
+
+  void _openVasLedgers() {
+    if (_vasOpen && _vasSlide.value == 1) {
+      return;
+    }
+    _vasPage ??= VasLedgersPage(
+      controller: widget.controller,
+      onBack: _closeVasLedgers,
+    );
+    if (MediaQuery.disableAnimationsOf(context)) {
+      setState(() => _vasOpen = true);
+      _vasSlide.value = 1;
+      widget.controller.loadVasLedgers();
+      return;
+    }
+    setState(() => _vasOpen = true);
+    _vasSlide.forward();
+  }
+
+  void _closeVasLedgers() {
+    if (!_vasOpen && _vasSlide.value == 0) {
+      return;
+    }
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _vasSlide.value = 0;
+      setState(() => _vasOpen = false);
+      return;
+    }
+    _vasSlide.reverse();
   }
 
   /// History keeps an open run painted until the slide has left the screen.
@@ -161,28 +232,83 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
             ),
           ),
           Expanded(
-            child: _GlassPageSwitch(
-              animation: _pageSlide,
-              index: _tab,
-              from: _fromTab,
-              children: [
-                _homePage ??= HomePage(
-                  controller: widget.controller,
-                  showTopBar: false,
-                  onOpenHistoryRun: _openHistoryRun,
-                ),
-                HistoryPage(
-                  controller: widget.controller,
-                  active: _historyActive,
-                  settled: _historySettled,
-                  motion: _historyMoving,
-                  openRunId: _shownHistoryRunId,
-                  openMark: _shownHistoryMark,
-                  openRunToken: _shownHistoryToken,
-                  onHome: () => _selectTab(0),
-                ),
-                _settingsPage ??= SettingsPage(controller: widget.controller),
-              ],
+            child: ClipRect(
+              child: AnimatedBuilder(
+                animation: _vasCurve,
+                builder: (context, _) {
+                  final t = _vasCurve.value;
+                  final vasLayer = _vasOpen || t > 0;
+                  if (!vasLayer) {
+                    return _pageBody(includeSettings: true);
+                  }
+                  final opening = _vasSlide.status != AnimationStatus.reverse;
+                  final direction = opening ? 1.0 : -1.0;
+                  final travel = opening ? t : 1 - t;
+                  final settings = _cachedSettings();
+                  final vasPage = _vasPage ??= VasLedgersPage(
+                    controller: widget.controller,
+                    onBack: _closeVasLedgers,
+                  );
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Keep Compare / History mounted without laying them out
+                      // while Settings and VAS Ledger slide.
+                      Visibility(
+                        visible: false,
+                        maintainState: true,
+                        maintainAnimation: true,
+                        child: _pageBody(includeSettings: false),
+                      ),
+                      ExcludeFocus(
+                        excluding: t > 0,
+                        child: IgnorePointer(
+                          ignoring: t > 0,
+                          child: FractionalTranslation(
+                            translation: Offset(-t, 0),
+                            transformHitTests: false,
+                            child: RepaintBoundary(child: settings),
+                          ),
+                        ),
+                      ),
+                      ExcludeFocus(
+                        excluding: t < 1,
+                        child: IgnorePointer(
+                          ignoring: t < 1,
+                          child: FractionalTranslation(
+                            translation: Offset(1 - t, 0),
+                            transformHitTests: false,
+                            child: RepaintBoundary(child: vasPage),
+                          ),
+                        ),
+                      ),
+                      if (t > 0 && t < 1)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: Align(
+                              alignment: Alignment(direction * (1 - (2 * travel)), 0),
+                              child: const FractionallySizedBox(
+                                widthFactor: 0.16,
+                                heightFactor: 1,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        Color(0x00FFFFFF),
+                                        Color(0x24FFFFFF),
+                                        Color(0x00FFFFFF),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ],
@@ -190,6 +316,48 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
         ),
         ),
       ),
+    );
+  }
+
+  Widget _cachedSettings() {
+    // Build VAS Ledger while Settings is open so the slide only moves pages.
+    _vasPage ??= VasLedgersPage(
+      controller: widget.controller,
+      onBack: _closeVasLedgers,
+    );
+    return _settingsPage ??= SettingsPage(
+      key: _settingsKey,
+      controller: widget.controller,
+      onOpenVasLedgers: _openVasLedgers,
+      onHome: () => _selectTab(0),
+    );
+  }
+
+  Widget _pageBody({required bool includeSettings}) {
+    return _GlassPageSwitch(
+      animation: _pageSlide,
+      index: _tab,
+      from: _fromTab,
+      children: [
+        _homePage ??= HomePage(
+          controller: widget.controller,
+          showTopBar: false,
+          onOpenHistoryRun: _openHistoryRun,
+        ),
+        HistoryPage(
+          controller: widget.controller,
+          active: _historyActive,
+          settled: _historySettled,
+          motion: _historyMoving,
+          openRunId: _shownHistoryRunId,
+          openMark: _shownHistoryMark,
+          openRunToken: _shownHistoryToken,
+          onHome: () => _selectTab(0),
+        ),
+        includeSettings
+            ? _cachedSettings()
+            : const ColoredBox(color: tsBg),
+      ],
     );
   }
 }
@@ -277,7 +445,14 @@ class _ShellTopBarState extends State<_ShellTopBar> {
                     ],
                   ),
                 ),
-                const Spacer(),
+                Expanded(
+                  child: Center(
+                    child: _GlassTabs(
+                      selected: widget.selected,
+                      onSelect: widget.onSelect,
+                    ),
+                  ),
+                ),
                 Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -343,12 +518,6 @@ class _ShellTopBarState extends State<_ShellTopBar> {
                   onTap: () => _window.invokeMethod<void>('close'),
                 ),
               ],
-            ),
-            Center(
-              child: _GlassTabs(
-                selected: widget.selected,
-                onSelect: widget.onSelect,
-              ),
             ),
           ],
         ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 
 import '../models/compare_models.dart';
@@ -126,9 +127,34 @@ class _HeaderRow extends StatelessWidget {
         ? 'Tally online — no company'
         : company;
     return Row(
-      mainAxisAlignment: MainAxisAlignment.end,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
+        Expanded(
+          child: Text.rich(
+            TextSpan(
+              style: GoogleFonts.inter(
+                fontSize: 24,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+                color: const Color(0xFF1E4635),
+              ),
+              children: const [
+                TextSpan(text: 'Compare. '),
+                TextSpan(
+                  text: 'Review. ',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF5F6B66),
+                  ),
+                ),
+                TextSpan(
+                  text: 'Write.',
+                  style: TextStyle(color: Color(0xFF1F9D6B)),
+                ),
+              ],
+            ),
+          ),
+        ),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(

@@ -1630,7 +1630,10 @@ class _DetailViewState extends State<_DetailView>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 OutlinedButton.icon(
                   onPressed: widget.onBack,
@@ -1641,7 +1644,6 @@ class _DetailViewState extends State<_DetailView>
                   icon: const Icon(Icons.arrow_back, size: 18),
                   label: const Text('Back to list'),
                 ),
-                const SizedBox(width: 10),
                 OutlinedButton.icon(
                   onPressed: widget.onDelete,
                   style: glassLook(
@@ -1651,7 +1653,6 @@ class _DetailViewState extends State<_DetailView>
                   icon: const Icon(Icons.delete_outline, size: 18),
                   label: const Text('Delete this run'),
                 ),
-                const SizedBox(width: 10),
                 FilledButton.icon(
                   onPressed: widget.canWrite && widget.writeAllCount > 0
                       ? widget.onWriteAll
@@ -1668,7 +1669,6 @@ class _DetailViewState extends State<_DetailView>
                         : 'Write all (${widget.writeAllCount})',
                   ),
                 ),
-                const SizedBox(width: 10),
                 OutlinedButton.icon(
                   onPressed: widget.detail == null ? null : widget.onExport,
                   style: glassLook(
@@ -1678,7 +1678,6 @@ class _DetailViewState extends State<_DetailView>
                   icon: const Icon(Icons.table_view_outlined, size: 18),
                   label: const Text('Export Excel'),
                 ),
-                const Spacer(),
                 if (widget.detail != null)
                   Text(
                     '${widget.detail!.branch}  ·  ${widget.detail!.from} → ${widget.detail!.to}',

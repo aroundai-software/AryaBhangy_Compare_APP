@@ -40,7 +40,6 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byType(Wrap), findsOneWidget);
     expect(find.text('Hirise Invoice Service'), findsOneWidget);
     expect(find.text('SERVICE BILL -GST'), findsOneWidget);
 

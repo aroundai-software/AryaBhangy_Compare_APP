@@ -56,7 +56,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.textContaining('Choose the Tally port').hitTestable(), findsOneWidget);
+    expect(find.text('Tally port').hitTestable(), findsOneWidget);
     expect(find.text('Compare history').hitTestable(), findsNothing);
     expect(tester.takeException(), isNull);
   });
