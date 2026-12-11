@@ -27,6 +27,8 @@ def _db():
             bill_amount REAL,
             vas TEXT NOT NULL DEFAULT '[]',
             items TEXT NOT NULL DEFAULT '',
+            bill_date TEXT NOT NULL DEFAULT '',
+            tally_checked TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL DEFAULT ''
         )
         """
@@ -38,8 +40,8 @@ class FillCardsTests(unittest.TestCase):
     def test_fill_matches_job_card_and_registration(self):
         con = _db()
         con.execute(
-            "INSERT INTO job_cards (jc_number, registration, status) VALUES (?, ?, ?)",
-            ("007362", "KL41R4406", "Received"),
+            "INSERT INTO job_cards (jc_number, registration, status, items) VALUES (?, ?, ?, ?)",
+            ("007362", "KL41R4406", "Received", "ENGINE OIL"),
         )
         con.execute(
             "INSERT INTO job_cards (jc_number, registration, status) VALUES (?, ?, ?)",
@@ -57,7 +59,9 @@ class FillCardsTests(unittest.TestCase):
                     "spares": "3622.94",
                     "total": "8246.79",
                     "vas": "ANTI RUST COATING",
-                    "items": "ENGINE OIL\nWASHER, RUBBER",
+                    "items": "WASHER, RUBBER",
+                    "bill_date": "05 Nov 2026",
+                    "tally_checked": "10 Dec 2026",
                 }
             ],
         )
@@ -77,7 +81,9 @@ class FillCardsTests(unittest.TestCase):
         self.assertEqual(matched["spares"], 3622.94)
         self.assertEqual(matched["bill_amount"], 8246.79)
         self.assertEqual(matched["vas"], '["ANTI RUST COATING"]')
-        self.assertEqual(matched["items"], "ENGINE OIL\nWASHER, RUBBER")
+        self.assertEqual(matched["items"], "ENGINE OIL")
+        self.assertEqual(matched["bill_date"], "05 Nov 2026")
+        self.assertEqual(matched["tally_checked"], "10 Dec 2026")
         self.assertEqual(other["bill_number"], "")
         self.assertEqual(other["items"], "")
         self.assertIsNone(other["labour"])

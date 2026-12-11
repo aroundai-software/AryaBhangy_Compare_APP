@@ -1,8 +1,8 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../models/compare_models.dart';
+import '../services/export_name.dart';
 import '../state/compare_controller.dart';
 import 'check_review.dart';
 import 'theme.dart';
@@ -126,18 +126,9 @@ class _HeaderRow extends StatelessWidget {
         ? 'Tally online — no company'
         : company;
     return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        const Expanded(
-          child: Text(
-            'Job Cards compare',
-            style: TextStyle(
-              fontSize: 26,
-              fontWeight: FontWeight.w700,
-              color: tsInk,
-            ),
-          ),
-        ),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
@@ -301,7 +292,7 @@ class _CompareAftermath extends StatelessWidget {
                       ),
                       const SizedBox(height: 18),
                       Text(
-                        'Write all saves Bill #, Labour, Spares, Total, VAS, and Items for $statusAddedLabel. No change is already the same, so it is left as it is.',
+                        'Write all saves Bill #, Labour, Spares, Total, and VAS for $statusAddedLabel, and for a Check manually card whose vehicle is off by a character or two. On the demo Tracksheet it also saves Bill Date and Tally Checked. No change is already the same, so it is left as it is.',
                         style: TextStyle(color: tsMuted, fontSize: 12, height: 1.35),
                       ),
                       if (controller.writeBlockedNote.isNotEmpty)
@@ -390,19 +381,22 @@ class _CompareAftermath extends StatelessWidget {
     BuildContext context,
     CompareController controller,
   ) async {
-    final path = await FilePicker.platform.saveFile(
-      dialogTitle: 'Export Tracksheet update Excel',
-      fileName: 'Aryabhangy_tracksheet_update.xlsx',
-      type: FileType.custom,
-      allowedExtensions: const ['xlsx'],
+    final result = controller.result;
+    final suggested = result == null
+        ? 'Comparerun.xlsx'
+        : compareRunFileName(
+            branch: result.branch,
+            from: result.from,
+            to: result.to,
+          );
+    final path = await pickCompareExportPath(
+      dialogTitle: 'Choose a folder for $suggested',
+      fileName: suggested,
     );
     if (path == null || path.isEmpty) {
       return;
     }
-    final normalized = path.toLowerCase().endsWith('.xlsx')
-        ? path
-        : '$path.xlsx';
-    controller.saveExcel(normalized);
+    controller.saveExcel(path);
   }
 }
 
@@ -479,7 +473,7 @@ List<Widget> _summaryCards({
     _KpiCard(
       title: 'No change',
       count: result.keep,
-      note: 'Bill #, Labour, Spares, Total, VAS, and Items already match.',
+      note: 'Bill #, Labour, Spares, Total, and VAS already match.',
       accent: const Color(0xFF334155),
       background: const Color(0xFFF8FAFC),
       border: const Color(0xFFE2E8F0),
@@ -673,7 +667,12 @@ class _FilterBar extends StatelessWidget {
                     controller.starting ||
                     controller.voucherTypesPrompt.isNotEmpty
                 ? null
-                : controller.runCompare,
+                : () {
+                    final mismatch = controller.runCompare();
+                    if (mismatch != null) {
+                      _showBranchCompanyMismatch(context, mismatch);
+                    }
+                  },
             style: glassLook(
               fill: tsGreen,
               foreground: tsWhite,
@@ -689,7 +688,12 @@ class _FilterBar extends StatelessWidget {
                     controller.starting ||
                     controller.voucherTypesPrompt.isNotEmpty
                 ? null
-                : controller.syncFromLast,
+                : () async {
+                    final mismatch = await controller.syncFromLast();
+                    if (mismatch != null && context.mounted) {
+                      _showBranchCompanyMismatch(context, mismatch);
+                    }
+                  },
             style: glassLook(
               foreground: tsGreen,
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
@@ -697,39 +701,31 @@ class _FilterBar extends StatelessWidget {
             icon: const Icon(Icons.sync, size: 18),
             label: const Text('Sync from last'),
           ),
-          OutlinedButton.icon(
-            onPressed: controller.result == null || controller.busy
-                ? null
-                : () => _export(context),
-            style: glassLook(
-              foreground: tsGreen,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-            ),
-            icon: const Icon(Icons.table_view_outlined, size: 18),
-            label: const Text('Export Excel'),
-          ),
         ],
           ),
         ],
       ),
     );
   }
+}
 
-  Future<void> _export(BuildContext context) async {
-    final path = await FilePicker.platform.saveFile(
-      dialogTitle: 'Export Tracksheet update Excel',
-      fileName: 'Aryabhangy_tracksheet_update.xlsx',
-      type: FileType.custom,
-      allowedExtensions: const ['xlsx'],
-    );
-    if (path == null || path.isEmpty) {
-      return;
-    }
-    final normalized = path.toLowerCase().endsWith('.xlsx')
-        ? path
-        : '$path.xlsx';
-    controller.saveExcel(normalized);
-  }
+Future<void> _showBranchCompanyMismatch(
+  BuildContext context,
+  BranchCompanyMismatch mismatch,
+) {
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text(BranchCompanyMismatch.title),
+      content: Text(mismatch.body),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
 }
 
 InputDecoration _inputDecoration() {

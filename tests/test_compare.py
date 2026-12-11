@@ -152,12 +152,19 @@ class EngineTests(unittest.TestCase):
             [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1293.83", amount="1553.43", vas="CHAIN LUBE", items="O RING\nENGINE OIL")],
         )
         self.assertEqual(same.count(KEEP), 1)
-        changed = compare(
+        items_only = compare(
             [record(bill="6400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="Chain Lube", items="ENGINE OIL")],
             [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="Chain Lube", items="ENGINE OIL\nO RING")],
         )
+        self.assertEqual(items_only.count(KEEP), 1)
+        self.assertNotIn("Items differs", items_only.outcomes[0].reason)
+        changed = compare(
+            [record(bill="6400", labour="100", spares="1,293.83", amount="1,553.43", vas="Chain Lube", items="ENGINE OIL")],
+            [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="Chain Lube", items="ENGINE OIL\nO RING")],
+        )
         self.assertEqual(changed.count(ADDED), 1)
-        self.assertIn("Items differs", changed.outcomes[0].reason)
+        self.assertIn("Labour differs", changed.outcomes[0].reason)
+        self.assertNotIn("Items differs", changed.outcomes[0].reason)
 
     def test_items_saved_on_the_tracksheet_are_read_back(self):
         from compare.tracksheet_site import _record
@@ -234,6 +241,168 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.count(ADDED), 1)
         self.assertEqual(result.outcomes[0].vas, "Chain Lube")
         self.assertNotIn("RSA", result.outcomes[0].vas)
+
+    def test_before_20_dec_a_missing_ledger_stays_on_the_card(self):
+        money = dict(labour="100", spares="200", amount="300")
+        track = [record(bill="6400", vas="Chain Lube, Teflon", on=date(2026, 11, 10), **money)]
+        tally = [
+            record(
+                source="tally",
+                bill="KL10000126006400",
+                vas="CHAIN LUBRICATION, ANTI RUST COATING",
+                on=date(2026, 11, 10),
+                **money,
+            )
+        ]
+        result = compare(track, tally)
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, ADDED)
+        self.assertEqual(row.vas, "Chain Lube, Teflon, Anti-Rust")
+        self.assertEqual(row.sheet_vas, "Chain Lube, Teflon")
+        self.assertEqual(row.tally_vas, "Chain Lube, Anti-Rust")
+        self.assertNotIn("kept for review", row.reason)
+
+    def test_before_20_dec_an_unbilled_vas_alone_is_no_change(self):
+        money = dict(labour="100", spares="200", amount="300")
+        track = [record(bill="6400", vas="Teflon", on=date(2026, 11, 10), **money)]
+        tally = [record(source="tally", bill="KL10000126006400", vas="", on=date(2026, 11, 10), **money)]
+        result = compare(track, tally)
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, KEEP)
+        self.assertEqual(row.vas, "Teflon")
+        self.assertNotIn("kept for review", row.reason)
+
+    def test_from_20_dec_an_unbilled_vas_is_removed(self):
+        money = dict(labour="100", spares="200", amount="300")
+        track = [record(bill="6400", vas="Chain Lube, Teflon", on=date(2026, 12, 22), **money)]
+        tally = [
+            record(
+                source="tally",
+                bill="KL10000126006400",
+                vas="CHAIN LUBRICATION, ANTI RUST COATING",
+                on=date(2026, 12, 22),
+                **money,
+            )
+        ]
+        result = compare(track, tally)
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, ADDED)
+        self.assertEqual(row.vas, "Chain Lube, Anti-Rust")
+        self.assertNotIn("Teflon", row.vas)
+        self.assertNotIn("kept for review", row.reason)
+
+    def test_a_bill_before_20_dec_keeps_the_card_vas_when_another_bill_is_later(self):
+        track = [record(bill="6400", vas="Chain Lube, Teflon", on=date(2026, 11, 10))]
+        tally = [
+            record(
+                source="tally",
+                bill="KL10000126006400",
+                vas="CHAIN LUBRICATION, ANTI RUST COATING",
+                on=date(2026, 11, 10),
+            ),
+            record(
+                source="tally",
+                bill="KL10000126006401",
+                vas="",
+                on=date(2026, 12, 22),
+            ),
+        ]
+        result = compare(track, tally)
+        row = result.outcomes[0]
+        self.assertEqual(row.vas, "Chain Lube, Teflon, Anti-Rust")
+        self.assertNotIn("kept for review", row.reason)
+
+    def test_from_20_dec_a_staff_word_stays(self):
+        money = dict(labour="100", spares="200", amount="300")
+        track = [record(bill="6400", vas="Mileage Tuning, Teflon", on=date(2026, 12, 22), **money)]
+        tally = [
+            record(
+                source="tally",
+                bill="KL10000126006400",
+                vas="CHAIN LUBRICATION",
+                on=date(2026, 12, 22),
+                **money,
+            )
+        ]
+        result = compare(track, tally)
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, ADDED)
+        self.assertEqual(row.vas, "Mileage Tuning, Chain Lube")
+
+    def test_plain_and_outside_are_not_swapped_after_20_dec(self):
+        money = dict(labour="100", spares="200", amount="300")
+        track = [record(bill="6400", vas="Teflon", on=date(2026, 12, 22), **money)]
+        tally = [
+            record(
+                source="tally",
+                bill="KL10000126006400",
+                vas="TEFLON COATING (RG)",
+                on=date(2026, 12, 22),
+                **money,
+            )
+        ]
+        result = compare(track, tally)
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, CHECK)
+        self.assertEqual(row.vas, "Teflon")
+        self.assertIn("not swapped", row.reason)
+
+    def test_a_bill_with_no_date_does_not_remove_vas(self):
+        money = dict(labour="100", spares="200", amount="300")
+        track = [record(bill="6400", vas="Teflon", on=date(2026, 12, 22), **money)]
+        tally = [record(source="tally", bill="KL10000126006400", vas="", on=None, **money)]
+        result = compare(track, tally)
+        row = result.outcomes[0]
+        self.assertEqual(row.mark, KEEP)
+        self.assertEqual(row.vas, "Teflon")
+
+    def test_19_dec_keeps_an_unbilled_vas_and_20_dec_removes_it(self):
+        money = dict(labour="100", spares="200", amount="300")
+        before = compare(
+            [record(bill="6400", vas="Teflon", on=date(2026, 12, 19), **money)],
+            [record(source="tally", bill="KL10000126006400", vas="", on=date(2026, 12, 19), **money)],
+        )
+        self.assertEqual(before.outcomes[0].mark, KEEP)
+        self.assertEqual(before.outcomes[0].vas, "Teflon")
+        on_the_day = compare(
+            [record(bill="6400", vas="Teflon", on=date(2026, 12, 20), **money)],
+            [record(source="tally", bill="KL10000126006400", vas="", on=date(2026, 12, 20), **money)],
+        )
+        self.assertEqual(on_the_day.outcomes[0].mark, ADDED)
+        self.assertEqual(on_the_day.outcomes[0].vas, "")
+
+    def test_a_service_bill_date_counts_toward_the_20_dec_rule(self):
+        money = dict(labour="100", spares="200", amount="300")
+        kept = compare(
+            [record(bill="6400", vas="Teflon", on=date(2026, 12, 19), **money)],
+            [
+                record(source="tally", bill="KL10000126006400", vas="", on=date(2026, 12, 19), **money),
+                record(
+                    source="tally",
+                    voucher_type="SERVICE BILL -GST",
+                    bill="HO/SS1/26-27",
+                    vas="",
+                    on=date(2026, 12, 22),
+                    **money,
+                ),
+            ],
+        )
+        self.assertEqual(kept.outcomes[0].vas, "Teflon")
+        removed = compare(
+            [record(bill="6400", vas="Teflon", on=date(2026, 12, 20), **money)],
+            [
+                record(source="tally", bill="KL10000126006400", vas="", on=date(2026, 12, 20), **money),
+                record(
+                    source="tally",
+                    voucher_type="SERVICE BILL -GST",
+                    bill="HO/SS1/26-27",
+                    vas="",
+                    on=date(2026, 12, 22),
+                    **money,
+                ),
+            ],
+        )
+        self.assertEqual(removed.outcomes[0].vas, "")
 
     def test_a_rejected_tracksheet_word_is_replaced_by_the_compare_vas(self):
         track = [record(bill="6400", vas="Chain Lube, RSA", labour="259.60", spares="1,293.83")]
@@ -371,10 +540,23 @@ class EngineTests(unittest.TestCase):
             record(source="tally", bill="KL10000126006400", items="ENGINE OIL 1", labour="100", spares="200")
         ]
         result = compare([record(bill="6400", labour="100", spares="200")], tally)
+        voucher = result.vouchers[0]
         self.assertEqual(len(result.vouchers), 1)
-        self.assertEqual(result.vouchers[0].voucher_number, "KL10000126006400")
-        self.assertTrue(result.vouchers[0].has_job_card)
+        self.assertEqual(voucher.voucher_number, "KL10000126006400")
+        self.assertTrue(voucher.has_job_card)
+        self.assertEqual(voucher.job_card, "002846")
+        self.assertEqual(voucher.job_card_row, "002846")
+        self.assertEqual(voucher.status, "Matched")
+        self.assertRegex(voucher.read_at, r"^\d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}$")
         self.assertEqual(result.outcomes[0].items, "ENGINE OIL 1")
+
+    def test_voucher_without_a_tracksheet_card_is_no_job_card(self):
+        tally = [record(source="tally", bill="KL10000126009999", job_card="009999")]
+        result = compare([], tally)
+        voucher = result.vouchers[0]
+        self.assertEqual(voucher.status, "No job card")
+        self.assertEqual(voucher.job_card, "009999")
+        self.assertEqual(voucher.job_card_row, "")
 
     def test_categories_for_partial_and_one_sided(self):
         track = [record(bill="2419")]
@@ -407,6 +589,9 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.count(REMOVED), 0)
         self.assertEqual(result.count(CHECK), 1)
         self.assertIn("different vehicle", result.outcomes[0].reason)
+        voucher = result.vouchers[0]
+        self.assertEqual(voucher.status, "Check manually")
+        self.assertEqual(voucher.job_card_row, "002846")
 
     def test_tally_jc_without_vehicle_matches_unique_tracksheet_jc(self):
         """JC 007254-style: Tally has JC in narration but no reg → unique Tracksheet JC."""
@@ -540,8 +725,8 @@ class EngineTests(unittest.TestCase):
             bill="KL10000126007018",
             amount="1,500",
             voucher_type="Hirise Invoice Service",
-            ledgers="CUSTOMER - KL 07AB 1234, SERVICE-GST, LABOUR CHARGE",
-            ledamts="1500, 800, 500",
+            ledgers="CUSTOMER - KL 07AB 1234, SERVICE-GST, LABOUR CHARGE, Output CGST, Output SGST",
+            ledamts="1500, 800, 500, 100, 100",
         )
         result = compare(track, [bill])
         row = next(outcome for outcome in result.outcomes if outcome.job_card == "006400")
@@ -812,7 +997,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row.mark, ADDED)
         self.assertEqual(row.vehicle, "KL41D5148")
         self.assertEqual(row.job_card, "004895")
-        self.assertIn("customer name", row.reason)
+        self.assertIn("branch", row.reason)
         self.assertNotIn("not on the Tracksheet", row.reason)
 
     def test_the_same_unreadable_registration_is_only_a_suggestion(self):
@@ -873,14 +1058,15 @@ class EngineTests(unittest.TestCase):
         row = result.outcomes[0]
         self.assertEqual(row.mark, ADDED)
         self.assertEqual(row.vehicle, "KL40T9852")
-        self.assertIn("customer name", row.reason)
+        self.assertIn("branch", row.reason)
 
-    def test_the_same_job_card_with_a_different_customer_stays_apart(self):
+    def test_the_same_job_card_at_another_branch_stays_apart(self):
         track = [
             record(
                 job_card="004869",
                 vehicle="",
                 customer="SOMEONE ELSE",
+                branch="Angamaly",
                 on=date(2026, 9, 2),
             )
         ]
@@ -889,6 +1075,7 @@ class EngineTests(unittest.TestCase):
             job_card="004869",
             vehicle="KL40T9852",
             customer="RADHAKRISHNAN",
+            branch="Aluva",
             on=date(2026, 9, 4),
             bill="KL10000126004322",
             amount="6,001.74",
@@ -898,6 +1085,9 @@ class EngineTests(unittest.TestCase):
         reasons = " ".join(outcome.reason for outcome in result.outcomes)
         self.assertIn("not on the Tracksheet", reasons)
         self.assertNotIn("customer name", reasons)
+        voucher = result.vouchers[0]
+        self.assertEqual(voucher.status, "No job card")
+        self.assertEqual(voucher.job_card_row, "")
 
     def test_a_blank_tally_vehicle_does_not_take_the_number_without_a_letter(self):
         track = [record(job_card="005585", vehicle="KL42579", on=date(2026, 9, 21))]
@@ -943,6 +1133,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row.tally_bills, "KL10000126Z00591")
         self.assertEqual(result.count(ADDED), 0)
         self.assertIn("KL10000126Z00591", result.vouchers[0].voucher_number)
+        self.assertEqual(result.vouchers[0].status, "Check manually")
+        self.assertEqual(result.vouchers[0].job_card_row, "")
 
     def test_an_explicit_zero_total_is_a_zero_bill(self):
         bill = record(
@@ -1077,8 +1269,8 @@ class EngineTests(unittest.TestCase):
             bill="HO/SS1416/26-27",
             amount="50",
             voucher_type="SERVICE BILL -GST",
-            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
-            ledamts="50, 40",
+            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE, Output CGST, Output SGST",
+            ledamts="50, 40, 5, 5",
         )
         result = compare(track, [hirise, service])
         row = next(outcome for outcome in result.outcomes if outcome.job_card == "005760")
@@ -1108,8 +1300,8 @@ class EngineTests(unittest.TestCase):
             bill="HO/SS1416/26-27",
             amount="50",
             voucher_type="SERVICE BILL -GST",
-            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
-            ledamts="50, 40",
+            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE, Output CGST, Output SGST",
+            ledamts="50, 40, 5, 5",
         )
         result = compare(track, [hirise, service])
         row = next(outcome for outcome in result.outcomes if outcome.job_card == "005760")
@@ -1136,8 +1328,8 @@ class EngineTests(unittest.TestCase):
             bill="HO/SS1416/26-27",
             amount="50",
             voucher_type="SERVICE BILL -GST",
-            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
-            ledamts="50, 40",
+            ledgers="AMAL - KL 42X 2330, LABOUR CHARGE, Output CGST, Output SGST",
+            ledamts="50, 40, 5, 5",
         )
         result = compare([], [hirise, service], suggestion_records=[card])
         row = next(outcome for outcome in result.outcomes if outcome.job_card == "005760")
@@ -1166,11 +1358,11 @@ class EngineTests(unittest.TestCase):
                 bill="HO/SS1416/26-27",
                 amount="50",
                 voucher_type="SERVICE BILL -GST",
-                ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
-                ledamts="50, 40",
+                ledgers="AMAL - KL 42X 2330, LABOUR CHARGE, Output CGST, Output SGST",
+                ledamts="50, 40, 5, 5",
             )
 
-        for day in (date(2026, 9, 24), date(2026, 9, 30)):
+        for day in (date(2026, 9, 24), date(2026, 10, 9)):
             result = compare(track, [hirise, service_on(day)])
             row = next(outcome for outcome in result.outcomes if outcome.job_card == "005760")
             self.assertEqual(row.labour, "100", day)
@@ -1214,8 +1406,8 @@ class EngineTests(unittest.TestCase):
                 bill="HO/SS1416/26-27",
                 amount="50",
                 voucher_type="SERVICE BILL -GST",
-                ledgers="AMAL - KL 42X 2330, LABOUR CHARGE",
-                ledamts="50, 40",
+                ledgers="AMAL - KL 42X 2330, LABOUR CHARGE, Output CGST, Output SGST",
+                ledamts="50, 40, 5, 5",
             ),
         ]
         result = compare(track, bills)
@@ -1389,8 +1581,8 @@ class EngineTests(unittest.TestCase):
             bill="KL10BB01260002002",
             amount="609.13",
             voucher_type="Hirise Invoice Service",
-            ledgers="ANU-KL 63 L 7316, SERVICE-GST",
-            ledamts="609.13, 516.21",
+            ledgers="ANU-KL 63 L 7316, SERVICE-GST, Output CGST, Output SGST",
+            ledamts="609.13, 516.21, 46.46, 46.46",
         )
         extra = record(
             source="tally",
@@ -1518,6 +1710,11 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row.tally_total, "2,868.11")
         self.assertIn("KL10000126005550", row.tally_bills)
         self.assertIn("KL07AW0728", row.reason)
+        voucher = result.vouchers[0]
+        self.assertEqual(voucher.status, "Check manually")
+        self.assertEqual(voucher.job_card, "006279")
+        self.assertEqual(voucher.job_card_row, "006279")
+        self.assertEqual(voucher.total, "2,868.11")
         self.assertIn("KL04AW0728", row.reason)
         self.assertIn("vehicle numbers do not match", row.reason)
         self.assertNotIn("not on the Tracksheet", row.reason)

@@ -136,7 +136,7 @@ def _host(website):
 
 
 def write_practice_cards(cards, timeout=60):
-    """Save Bill #, Labour, Spares, Total, VAS, and Items on the selected site."""
+    """Save Bill #, Labour, Spares, Total, and VAS on the selected site."""
     if _is_local_host(SITE):
         raise SiteError(save_blocked_reason())
     if _is_live_host(SITE):
@@ -209,7 +209,6 @@ def _write_original_cards(cards, timeout):
                 "Spares": card.get("spares") or "",
                 "Bill Amount": card.get("total") or "",
                 "VAS Canvassed": card.get("vas") or "",
-                "Items": card.get("items") or "",
             },
             ensure_ascii=False,
         ).encode("utf-8")

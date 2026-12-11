@@ -30,6 +30,8 @@ class Record:
     ledamts: str = ""
     sheet_row_id: int = 0
     plate_text: str = ""
+    narration: str = ""
+    reference: str = ""
 
 
 @dataclass
@@ -71,6 +73,7 @@ class Outcome:
     sheet_row_id: int = 0
     suggest_job_card: str = ""
     suggest_vehicle: str = ""
+    allow_bulk_write: bool = False
     details: list = field(default_factory=list)
 
 
@@ -89,6 +92,12 @@ class VoucherRow:
     items: str = ""
     has_job_card: bool = True
     note: str = ""
+    voucher_type: str = ""
+    job_card_row: str = ""
+    total: str = ""
+    ledgers: str = ""
+    status: str = ""
+    read_at: str = ""
 
 
 @dataclass

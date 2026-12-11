@@ -173,7 +173,7 @@ void main() {
         'No single Hirise bill on that day for this vehicle. Nothing was written to the Tracksheet.',
       ),
       'Service bill HO/SS1516/26-27 on 12 Oct 2026 for KL05BB3192 could not be joined to one job. '
-      'A service bill joins a job when its date falls between the job card date and the day after the Hirise bill. Nothing was written.',
+      'A service bill joins a job when its date falls between the job card date and 10 days after the Hirise bill. Nothing was written.',
     );
   });
 }

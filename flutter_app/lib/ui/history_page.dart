@@ -1,11 +1,11 @@
 import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:intl/intl.dart';
 
 import '../models/compare_models.dart';
+import '../services/export_name.dart';
 import '../services/result_store.dart';
 import '../state/compare_controller.dart';
 import 'check_review.dart';
@@ -624,19 +624,19 @@ class _HistoryPageState extends State<HistoryPage>
     if (detail == null) {
       return;
     }
-    final path = await FilePicker.platform.saveFile(
-      dialogTitle: 'Export history Excel',
-      fileName: 'Aryabhangy_history_export.xlsx',
-      type: FileType.custom,
-      allowedExtensions: const ['xlsx'],
+    final suggested = compareRunFileName(
+      branch: detail.branch,
+      from: detail.from,
+      to: detail.to,
+    );
+    final path = await pickCompareExportPath(
+      dialogTitle: 'Choose a folder for $suggested',
+      fileName: suggested,
     );
     if (path == null || path.isEmpty) {
       return;
     }
-    final normalized = path.toLowerCase().endsWith('.xlsx')
-        ? path
-        : '$path.xlsx';
-    widget.controller.saveExcelFromSnapshot(normalized, detail);
+    widget.controller.saveExcelFromSnapshot(path, detail);
   }
 
   String _fmtSaved(HistoryRunSummary item) {

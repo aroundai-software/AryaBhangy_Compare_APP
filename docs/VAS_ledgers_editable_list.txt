@@ -1,0 +1,269 @@
+Compare updates
+===============
+
+
+1. VAS ledgers: a list they can edit
+------------------------------------
+Status: Not applied. Waiting on the client.
+
+
+What they want
+The ledger-to-VAS mapping must be an editable list.
+It must not be fixed in the code.
+They must be able to add a ledger without a new version of Compare.
+
+The list they will send
+They are cleaning up the VAS ledgers for all branches.
+Some branches use ledgers head office does not.
+They will send one final ledger list for all branches in the next few days.
+That list includes the old ledgers and the new ones.
+Older bills must still map, so the old ledger names stay on the list.
+
+
+2. Figures on the job card
+--------------------------
+Status: Already applied.
+
+
+Items
+The Compare app still shows the item lines it reads from Tally.
+Write does not save Items onto the Tracksheet.
+An Items difference does not change Add to track or No change.
+Items already on a card are left as they are.
+
+Bill Date
+Written on the demo Tracksheet.
+It is the Hirise bill date already shown for that row.
+A service bill with no Hirise bill stays Check manually and is not written.
+
+Tally Checked
+Written on the demo Tracksheet.
+It is the date Write is pressed in the Compare app.
+
+Left as they were
+Labour, Spares, Total, Bill #, and VAS.
+Status is not changed.
+The JC number is not changed.
+
+Where it is saved
+Demo Tracksheet: Bill Date and Tally Checked are on the job card.
+Neon job_cards has both columns. Existing cards were kept.
+The demo site is updated and shows the two columns.
+
+Original Tracksheet: Bill #, Labour, Spares, Total, and VAS still save.
+The two dates are not sent there. The field names have not been received.
+Items are not sent, so the items already on that card stay.
+
+
+3. Tally Vouchers sheet
+-----------------------
+Status: Already applied.
+
+
+Where it is
+Export Excel, sheet Vouchers.
+The Job Cards sheet and the four status sheets are unchanged.
+There is no new screen in the Compare app.
+
+Columns
+Voucher Number, Date, Branch, Voucher Type, Registration, JC Number,
+Job Card Row, Labour, Spares, VAS, Total, Ledger Lines, Item Lines,
+Status, Note, Read At.
+Has Job Card is not on this sheet.
+
+What each new column holds
+Voucher Type is the Tally voucher type.
+JC Number is the job card printed on the Tally bill. A blank stays blank.
+Job Card Row is the Tracksheet JC of the card the bill joined. Blank when none joined.
+Total is that bill's own total with GST.
+Ledger Lines are the ledger names on that bill, in Tally order.
+Read At is the local time the compare finished, the same on every row of that run.
+An older saved compare has no Read At, so that cell stays blank.
+
+Status on this sheet
+Matched: the bill is part of Add to track or No change.
+No job card: the bill was read and no Tracksheet card was used.
+A suggestion stays in the note and does not become Matched.
+Check manually: a Tracksheet card was found and Compare did not write,
+or a service bill matched more than one Hirise job.
+
+Claim Bill-Labour and Claim Bill-Parts are on this sheet. Section 6.
+
+
+4. VAS on the job card
+----------------------
+Status: Already applied.
+
+
+Bill date
+A VAS already on the Tracksheet stays when any joined bill is before 20 Dec 2026.
+Anti-Rust billed on that card is still added.
+A bill with no date is treated as before 20 Dec 2026.
+
+From 20 Dec 2026
+When every joined bill is dated 20 Dec 2026 or later, a VAS with no ledger is taken off.
+The card can be written.
+Mileage Tuning and Silencer Coating (Outside) stay as the staff typed them.
+Teflon and Teflon (Outside) stay apart. The same for Anti-Rust.
+
+Excel
+The job sheets show Tracksheet VAS and Tally VAS.
+The Vouchers sheet is unchanged.
+Write still saves one VAS text, the result of this rule.
+
+
+5. Matching
+-----------
+
+Wrong Tally company
+Status: Already applied.
+
+Compare reads the company open in Tally and the branch list on the screen.
+The branch is the longest branch name inside that company name.
+Aluva and Bigwing Aluva stay different. The longer name wins.
+If the selected branch is that company branch, the compare continues.
+If it is a different branch, Compare stops before any bills are read.
+If the company name contains no branch, Compare stops.
+Nothing is labelled with the other branch, nothing is matched, and nothing is written.
+All branches uses the branch found in the company name and continues.
+The full dropdown list is used, not only the cards inside the selected dates.
+
+How far the card can be from the bill
+Status: Already applied.
+
+A card joins only from 45 days before the bill date through 7 days after it.
+A bill dated 10 Nov 2026 can join a card dated from 26 Sep 2026 through 17 Nov 2026.
+An older exact job card is left out. A card more than 7 days after the bill is left out.
+A card inside the window becomes one row in the compare result and in History.
+A card outside the window is not used and is not written.
+That Tally bill is Check manually: In Tally, not on the Tracksheet.
+The same job card number is not shown as a suggested card.
+
+Same vehicle and same date, different JC
+Status: Already applied.
+
+The Tracksheet card and the Tally bill have the same vehicle and the same date.
+The job card numbers differ.
+Example: Tracksheet JC 002846, vehicle KL63L4643, 10 Nov 2026.
+Tally bill JC 003144, the same vehicle, the same date.
+This is a full match.
+Compare writes Bill #, Labour, Spares, Total, and VAS onto JC 002846.
+The JC number on the Tracksheet stays 002846.
+The note says the Tally bill carried JC 003144.
+If the figures already match, the row is No change and still carries that note.
+If they differ, the row is Add to track.
+It is in the compare result and in History.
+If this bill also matches another card whose vehicle is off by a character or two, nothing is written.
+
+Same JC, branch, and date, vehicle off by a character or two
+Status: Already applied.
+
+The job card, the branch, and the date are the same.
+The vehicles differ by one or two characters.
+Example: JC 006279, Aluva, Tracksheet KL07AW0728, Tally KL04AW0728.
+Write all writes Bill #, Labour, Spares, Total, and VAS onto JC 006279.
+The vehicle on the Tracksheet stays KL07AW0728.
+The row stays on Check manually, and the note shows both vehicle numbers.
+A difference of more than two characters stays as it is now.
+That row stays on Check manually, and Write all does not take it.
+The button on that row stays.
+
+Old plate or no registration
+Status: Already applied.
+
+The Tracksheet registration is blank, or it is not a real vehicle number.
+Compare matches the Tally bill with the same job card and the same branch.
+The customer name is not required.
+Example: JC 004869, Aluva, registration blank, Tracksheet customer SOMEONE ELSE.
+Tally bill JC 004869, Aluva, vehicle KL40T9852, customer RADHAKRISHNAN.
+This joins JC 004869.
+Compare writes Bill #, Labour, Spares, Total, and VAS onto JC 004869.
+The JC number stays 004869.
+A bill for the same JC at another branch stays apart.
+
+Same vehicle twice
+Status: Already applied.
+
+The same vehicle has two visits in the date range.
+Compare pairs the bills with the job cards in date order.
+The earlier bill is written onto the earlier card.
+The later bill is written onto the later card.
+Example: vehicle KL41X1234.
+JC 006100 on 1 Nov 2026 gets the bill dated 2 Nov 2026.
+JC 006400 on 15 Nov 2026 gets the bill dated 16 Nov 2026.
+Each card keeps its own JC number.
+Bill #, Labour, Spares, Total, and VAS are written on each card.
+If the figures already match, that row is No change.
+If they differ, that row is Add to track.
+Both rows are in the compare result and in History.
+A bill that already shows a job card stays on that job card.
+Date order is used only when the bill has no job card, or its job card is on neither card, and the same vehicle has two or more unmatched bills or cards.
+The same job card entered twice stays on Check manually. Nothing is written.
+
+Service bill
+Status: Already applied.
+
+A service bill joins from the job card date through 10 days after the Hirise bill.
+JC 006552 and the AMC bill HO/SS1671, 9 days later, join that card.
+A service bill that already has a job card number joins that card.
+A service bill that fits two jobs stays on Check manually.
+Its labour is added to neither card, and Write all does not take those cards.
+
+
+6. Claim bills and sales voucher types
+--------------------------------------
+Status: Already applied.
+
+
+Claim Bill-Labour and Claim Bill-Parts
+Tick both in Settings for that company. Compare does not tick them.
+They are rows on the Excel Vouchers sheet.
+They are not service bills.
+Their amount is not added to the job card and is not written to the Tracksheet.
+
+A claim bill joins a card only when the vehicle or the job card number is in the narration or the reference.
+The insurer name is ignored.
+One card for that job card number: Matched. Job Card Row is that card.
+That number on more than one card: Check manually. Job Card Row stays blank.
+That number on no card: No job card. It is not moved to another card because the vehicle matches.
+No job card number, and the vehicle is on one card in this compare: Matched.
+No job card number, and the vehicle is on more than one card: Check manually. The dates are not used to pick one.
+No vehicle and no job card number in the narration or the reference: No job card. The row stays on the sheet.
+
+A job card outside the compare dates is still fetched when its number is on the claim bill.
+The 45-day window is not used for these bills.
+The branch has to be the branch already selected.
+
+Left out
+SALES-TEFLON-GST, SALES-ANTI-RUST-COATING-GST, and SALES-SAPRES-GST are not read, even if they are ticked.
+Other sales types stay as they are.
+
+The 26 labour bills and 20 parts bills are Aluva's count for one month. Those numbers are not in the app.
+Labour and Spares on the claim row stay the ledger reading used for every other bill.
+The bill amount is in Total. Voucher Type shows which claim it is.
+
+
+7. Checks and the screen
+------------------------
+Status: Already applied.
+
+
+Date labels
+The job list and the check screen say Job card date and Tally bill date.
+Job card date is the date on the Tracksheet.
+Tally bill date is the Hirise bill date.
+Copy uses the same two names.
+
+Amount check
+Labour and Spares stay before GST. The Total stays with GST.
+Add Labour + Spares + GST from the Tally bill.
+A gap of ₹5 or less stays as it is.
+A wider gap stays on Check manually, in the section Total differs.
+Write all does not save that card. The row can still be written after it is opened.
+Job card 007551 is not held. Its Tally figures add up.
+The original card stores GST inside Labour and Spares. That is not used for this sum.
+
+Copy and Bill #
+A cell can already be copied.
+The job list already shows the last 4 digits of the bill number.
+The full number stays on the check screen and on the Excel Vouchers sheet.

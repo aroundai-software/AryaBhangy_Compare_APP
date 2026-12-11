@@ -1,6 +1,6 @@
 from collections import defaultdict
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 
 from compare.money import (
     decide_vas,
@@ -17,10 +17,16 @@ from compare.money import (
 )
 from compare.normalize import (
     bill_compare_key,
+    claim_identity,
     format_date,
+    is_claim_bill,
+    is_left_out_sale,
     is_service_bill,
+    job_card,
+    loose_plate,
     matches_only_identical,
     same_customer,
+    vehicle_in_narration,
     vehicle_key,
 )
 from compare.records import CompareResult, Outcome, VoucherRow
@@ -29,7 +35,15 @@ ADDED = "Added to track"
 REMOVED = "Removed from tracksheet"
 CHECK = "Check manually"
 KEEP = "No change"
+MATCHED = "Matched"
+NO_JOB_CARD = "No job card"
+# A VAS already on the card is removed only when every joined bill is on or after this day.
+VAS_REMOVE_FROM = date(2026, 12, 20)
+# Labour + Spares + GST may miss the Total by this many rupees. A wider gap is held.
+AMOUNT_GAP_LIMIT = 5.0
 NEAR_MATCH_DAYS = 45
+CARD_AFTER_DAYS = 7
+SERVICE_AFTER_DAYS = 10
 
 BOTH_MATCH = "Both match"
 ONE_MATCH = "Only one match"
@@ -142,7 +156,7 @@ def _stamp_tally(outcome, tally_rows):
 def _copy_job_fields(outcome, records):
     ordered = sorted(
         records,
-        key=lambda record: (0 if record.source == "tracksheet" else 1, record.on or "", record.row_number),
+        key=lambda record: (0 if record.source == "tracksheet" else 1, record.on is None, record.on or date.min, record.row_number),
     )
     if not ordered:
         return outcome
@@ -180,7 +194,7 @@ def _copy_job_fields(outcome, records):
 
 
 def _describe(records):
-    ordered = sorted(records, key=lambda record: (record.on or "", record.row_number))
+    ordered = sorted(records, key=lambda record: (record.on is None, record.on or date.min, record.row_number))
     outcome = Outcome(
         mark="",
         reason="",
@@ -209,15 +223,6 @@ def _tally_money(rows):
     spares = _join(r.spares for r in rows if r.spares)
     vas = _join(r.vas for r in rows if r.vas)
     return labour, spares, vas
-
-
-def _item_name_keys(value):
-    """Item names compared without regard to order or capital letters."""
-    return {
-        " ".join(name.upper().split())
-        for name in split_item_list(value)
-        if " ".join(name.upper().split())
-    }
 
 
 def _tally_items(rows):
@@ -254,26 +259,27 @@ def _job_card_date(cards, delivery):
 
 
 def _covers_service_bill(bill_on, card_on, delivery_on):
-    """True when the service bill falls from the job card date through the next day.
-
-    The Tracksheet has no delivery date. The Hirise bill date is that day:
-    the service bill joins through the day after it.
-    """
+    """True when the service bill falls from the job card date through 10 days after the Hirise bill."""
     if not bill_on or not card_on or not delivery_on:
         return False
-    last = delivery_on + timedelta(days=1)
+    last = delivery_on + timedelta(days=SERVICE_AFTER_DAYS)
     if card_on > last:
         return False
     return card_on <= bill_on <= last
 
 
-def _service_matches(bill, hirise_rows, card_groups):
+def _service_matches(bill, hirise_rows, card_groups, placement=None):
     """Hirise bills this service bill belongs with.
 
     A job card on the service bill wins. Otherwise the same vehicle, and the
     service bill's date falls on the Hirise bill's day or between the job card
-    date and the day after the Hirise bill.
+    date and 10 days after the Hirise bill.
     """
+    placement = placement or {}
+
+    def job_key(row):
+        return placement.get(id(row), _key(row))
+
     if bill.job_card:
         rows = [
             row
@@ -287,7 +293,7 @@ def _service_matches(bill, hirise_rows, card_groups):
     by_job = defaultdict(list)
     for row in hirise_rows:
         if row.vehicle == bill.vehicle and row.job_card:
-            by_job[_key(row)].append(row)
+            by_job[job_key(row)].append(row)
     matched = []
     for key, rows in by_job.items():
         if any(row.on == bill.on for row in rows):
@@ -309,17 +315,22 @@ def link_service_bills(tally_groups, service_bills, card_groups=None):
     only so a job card opened before the compare range can still set the window.
     """
     card_groups = card_groups or {}
-    hirise_rows = [row for rows in tally_groups.values() for row in rows]
+    placement = {}
+    hirise_rows = []
+    for key, rows in tally_groups.items():
+        for row in rows:
+            placement[id(row)] = key
+            hirise_rows.append(row)
     attached = defaultdict(list)
     ambiguous = set()
     unassigned = []
     notes = {}
     for bill in service_bills:
-        matches = _service_matches(bill, hirise_rows, card_groups)
+        matches = _service_matches(bill, hirise_rows, card_groups, placement)
         jobs = []
         seen = set()
         for row in matches:
-            key = _key(row)
+            key = placement.get(id(row), _key(row))
             if key[1] and key[2] and key not in seen:
                 seen.add(key)
                 jobs.append(key)
@@ -330,7 +341,7 @@ def link_service_bills(tally_groups, service_bills, card_groups=None):
             else:
                 notes[id(bill)] = (
                     "Service bill joined to the Hirise job. Its date is between "
-                    "the job card date and the day after the Hirise bill"
+                    "the job card date and 10 days after the Hirise bill"
                 )
         elif len(jobs) > 1:
             ambiguous.update(jobs)
@@ -353,6 +364,8 @@ def combine_fill(hirise_rows, service_rows):
     labour = 0.0
     spares = 0.0
     total = 0.0
+    gst = 0.0
+    ledger_total = 0.0
     vas_amounts = {}
     vas_order = []
     unknown_amounts = {}
@@ -374,8 +387,10 @@ def combine_fill(hirise_rows, service_rows):
             continue
         labour += parts["labour"]
         spares += parts["spares"]
+        gst += parts.get("gst") or 0.0
         bill_total = parts["total"] or parse_amount(row.amount)
         total += bill_total
+        ledger_total += bill_total
         for word, amount in parts["vas_amounts"].items():
             vas_amounts[word] = vas_amounts.get(word, 0.0) + amount
             if word not in vas_order:
@@ -390,6 +405,8 @@ def combine_fill(hirise_rows, service_rows):
             "labour": 0.0,
             "spares": 0.0,
             "total": 0.0,
+            "gst": 0.0,
+            "ledger_total": 0.0,
             "vas": [],
             "unknown": [],
             "unreadable": True,
@@ -398,6 +415,8 @@ def combine_fill(hirise_rows, service_rows):
         "labour": round(labour, 2),
         "spares": round(spares, 2),
         "total": round(total, 2),
+        "gst": round(gst, 2),
+        "ledger_total": round(ledger_total, 2),
         "vas": [word for word in vas_order if round(vas_amounts.get(word, 0.0), 2) > 0],
         "unknown": [
             {"name": name, "amount": round(unknown_amounts[name.upper()], 2)}
@@ -413,7 +432,7 @@ _FILL_NOTE = (
 )
 _AMBIGUOUS_NOTE = (
     "A service bill was left out because more than one Hirise job for this vehicle "
-    "covers that date, from the job card date through the day after the Hirise bill. "
+    "covers that date, from the job card date through 10 days after the Hirise bill. "
     "Please check which job it belongs to."
 )
 
@@ -444,6 +463,56 @@ def _apply_fill_display(outcome, fill, hirise_rows, ambiguous):
     if outcome.mark != KEEP and not _ledger_write_off(outcome.reason):
         if _FILL_NOTE not in (outcome.reason or ""):
             outcome.reason = ((outcome.reason or "").rstrip() + " " + _FILL_NOTE).strip()
+    return outcome
+
+
+def _fill_amount_gap(fill):
+    """Rupees by which Labour + Spares + GST misses the Total.
+
+    None when the ledger list was not read. GST is the tax lines on the bill.
+    A service amount with no ledger lines is not part of this sum.
+    """
+    if not fill or fill.get("unreadable"):
+        return None
+    total = round(float(fill.get("ledger_total") if "ledger_total" in fill else fill.get("total") or 0), 2)
+    if not total:
+        return None
+    added = round(
+        float(fill.get("labour") or 0)
+        + float(fill.get("spares") or 0)
+        + float(fill.get("gst") or 0),
+        2,
+    )
+    return round(abs(added - total), 2)
+
+
+def _hold_for_amount_gap(outcome, fill):
+    """Hold a card on Check manually when the Tally bill does not add up.
+
+    Write all does not take it. A gap of ₹5 or less can be rounding.
+    """
+    gap = _fill_amount_gap(fill)
+    if gap is None or gap <= AMOUNT_GAP_LIMIT:
+        return outcome
+    if outcome.mark not in (ADDED, KEEP, CHECK):
+        return outcome
+    sentence = (
+        f"Labour, spares, and GST differ from the total by ₹{format_money(gap)}. "
+        "The totals differ. Nothing was written."
+    )
+    if outcome.mark in (ADDED, KEEP):
+        outcome.mark = CHECK
+        outcome.allow_bulk_write = False
+        outcome.reason = sentence
+        return outcome
+    outcome.allow_bulk_write = False
+    reason = outcome.reason or ""
+    reason = reason.replace(
+        "Bill #, Labour, Spares, Total, and VAS are ready to write. The Tracksheet vehicle stays.",
+        "Nothing was written.",
+    )
+    if sentence not in reason:
+        outcome.reason = (reason.rstrip() + " " + sentence).strip()
     return outcome
 
 
@@ -487,19 +556,52 @@ def _blocked_vas_reason(fill, _decision) -> str:
     return " ".join(sentences)
 
 
+def _vas_may_remove(bills):
+    """True when every joined bill is dated 20 Dec 2026 or later.
+
+    A missing date stays on the add-only side, so a VAS is not taken off.
+    """
+    rows = list(bills or [])
+    if not rows:
+        return False
+    dated = [row.on for row in rows if row.on]
+    if len(dated) != len(rows):
+        return False
+    return all(day >= VAS_REMOVE_FROM for day in dated)
+
+
+def _vas_for_bill_dates(decision, bills):
+    """Keep a card VAS when any joined bill is before 20 Dec 2026.
+
+    On or after that day, a VAS with no ledger is dropped from the text Write saves.
+    Staff words and plain/Outside pairs are already left out of the removal list.
+    """
+    decided = dict(decision)
+    if _vas_may_remove(bills):
+        removable = set(decided.get("removal") or [])
+        decided["proposed"] = [word for word in decided["proposed"] if word not in removable]
+        decided["hold_removals"] = False
+    else:
+        decided["removal"] = []
+        decided["hold_removals"] = False
+    return decided
+
+
 def _review_vas_reason(decision) -> str:
     sentences = list(decision["conflicts"])
-    for word in decision["removal"]:
-        sentences.append(
-            f"{word} is on the Tracksheet and no bill carries its ledger. "
-            "It was kept for review."
-        )
+    if decision.get("hold_removals", True):
+        for word in decision["removal"]:
+            sentences.append(
+                f"{word} is on the Tracksheet and no bill carries its ledger. "
+                "It was kept for review."
+            )
     return " ".join(sentences)
 
 
 def _money_differences(
-    bills_same, labour_same, spares_same, total_same, items_same, vas_same=True
+    bills_same, labour_same, spares_same, total_same, vas_same=True
 ) -> list:
+    """Fields Write saves. Items stay on screen and do not change the mark."""
     differ = []
     if not bills_same:
         differ.append("Bill #")
@@ -511,8 +613,6 @@ def _money_differences(
         differ.append("Total")
     if not vas_same:
         differ.append("VAS")
-    if not items_same:
-        differ.append("Items")
     return differ
 
 
@@ -565,7 +665,7 @@ def _unassigned_service_outcome(bill):
             f"Service bill {bill.bill or '—'} on {format_date(bill.on)} for "
             f"{bill.vehicle or bill.customer or 'this customer'} could not be joined to one job. "
             "A service bill joins a job when its date falls between the job card date "
-            "and the day after the Hirise bill. "
+            "and 10 days after the Hirise bill. "
             "Nothing was written."
         ),
         vehicle=bill.vehicle,
@@ -583,34 +683,73 @@ def _unassigned_service_outcome(bill):
     return outcome
 
 
-def _voucher_rows(tally_records, notes=None):
+def _read_stamp(moment=None):
+    """Local date and time the compare finished. The same stamp goes on every bill."""
+    moment = moment or datetime.now().replace(second=0, microsecond=0)
+    return moment.strftime("%d %b %Y %H:%M")
+
+
+def _link_bills(links, bills, status, job_card_row):
+    """Remember the strongest status for a bill. Matched wins over Check, then No job card."""
+    rank = {NO_JOB_CARD: 1, CHECK: 2, MATCHED: 3}.get(status, 1)
+    row = "" if status == NO_JOB_CARD else (job_card_row or "")
+    for bill in bills or []:
+        current = links.get(id(bill))
+        if current and current[0] >= rank:
+            continue
+        links[id(bill)] = (rank, status, row)
+
+
+def _ledger_lines(record):
+    names = split_name_list(getattr(record, "ledgers", ""))
+    if names:
+        return ", ".join(names)
+    return (getattr(record, "ledgers", "") or "").strip()
+
+
+def _one_bill_money(record):
+    """Labour, spares, VAS, and with-GST total for this bill alone."""
+    labour = record.labour
+    spares = record.spares
+    vas = record.vas
+    total = format_money(parse_amount(record.amount)) if parse_amount(record.amount) else ""
+    extra = ""
+    if not _has_ledger_lines(record):
+        return labour, spares, vas, total, extra
+    parts = ledger_fill_parts(
+        record.ledgers,
+        record.ledamts,
+        service_bill=is_service_bill(record.voucher_type),
+        party_name=record.customer,
+    )
+    if parts["unreadable"]:
+        return labour, spares, vas, total, "The ledger list could not be read."
+    labour = format_money(parts["labour"]) if parts["labour"] else ""
+    spares = format_money(parts["spares"]) if parts["spares"] else ""
+    vas = ", ".join(parts["vas"])
+    if parts["total"]:
+        total = format_money(parts["total"])
+    if parts["unknown"]:
+        listed = ", ".join(
+            f"{item['name']} {format_money(item['amount'])}" for item in parts["unknown"]
+        )
+        extra = f"Not in the ledger list: {listed}."
+    return labour, spares, vas, total, extra
+
+
+def _voucher_rows(tally_records, notes=None, links=None, read_at=""):
     notes = notes or {}
+    links = links or {}
     rows = []
     for record in tally_records:
         has_jc = bool(record.job_card)
         note = notes.get(id(record), "")
         if not note and not has_jc:
             note = "No job card on this bill"
-        labour = record.labour
-        spares = record.spares
-        vas = record.vas
-        if _has_ledger_lines(record):
-            parts = ledger_fill_parts(
-                record.ledgers,
-                record.ledamts,
-                service_bill=is_service_bill(record.voucher_type),
-                party_name=record.customer,
-            )
-            labour = format_money(parts["labour"]) if parts["labour"] else ""
-            spares = format_money(parts["spares"]) if parts["spares"] else ""
-            vas = ", ".join(parts["vas"])
-            if parts["unreadable"]:
-                note = (note + " " if note else "") + "The ledger list could not be read."
-            elif parts["unknown"]:
-                listed = ", ".join(
-                    f"{item['name']} {format_money(item['amount'])}" for item in parts["unknown"]
-                )
-                note = (note + " " if note else "") + f"Not in the ledger list: {listed}."
+        labour, spares, vas, total, extra = _one_bill_money(record)
+        if extra:
+            note = (note + " " if note else "") + extra
+        _rank, status, job_card_row = links.get(id(record), (1, NO_JOB_CARD, ""))
         rows.append(
             VoucherRow(
                 voucher_number=record.bill,
@@ -623,7 +762,13 @@ def _voucher_rows(tally_records, notes=None):
                 vas=vas,
                 items=record.items,
                 has_job_card=has_jc,
-                note=note,
+                note=note.strip(),
+                voucher_type=record.voucher_type,
+                job_card_row=job_card_row,
+                total=total,
+                ledgers=_ledger_lines(record),
+                status=status,
+                read_at=read_at,
             )
         )
     return rows
@@ -791,11 +936,183 @@ def _same_registration_card(job_card, plate, bill_on, cards):
     return card, sentence
 
 
+def _same_branch(left, right) -> bool:
+    return (left or "").strip().lower() == (right or "").strip().lower()
+
+
+def _in_card_window(card_on, bill_on) -> bool:
+    """True when the card is from 45 days before the bill through 7 days after it."""
+    if not card_on or not bill_on:
+        return False
+    start = bill_on - timedelta(days=NEAR_MATCH_DAYS)
+    end = bill_on + timedelta(days=CARD_AFTER_DAYS)
+    return start <= card_on <= end
+
+
+def _bill_on(rows):
+    return next((row.on for row in rows if row.on), None)
+
+
+def _plate_distance(left, right):
+    """How many characters differ. None when the plates are not a 1-2 character typo."""
+    a = vehicle_key(left)
+    b = vehicle_key(right)
+    if not a or not b or a == b:
+        return None
+    if matches_only_identical(a) or matches_only_identical(b):
+        return None
+    if len(a) != len(b):
+        return None
+    return sum(x != y for x, y in zip(a, b))
+
+
+def _exact_in_window(track_groups, key, rows) -> bool:
+    bill_on = _bill_on(rows)
+    return any(_in_card_window(row.on, bill_on) for row in track_groups.get(key, []))
+
+
+def _apply_match_rules(track_groups, tally_groups, loose_bills):
+    """Move bills onto the Tracksheet card the matching rules choose.
+
+    A bill that already has its job card on an in-window card stays there.
+    Same vehicle and same date with a different job card joins that card.
+    A one or two character vehicle difference stays on its own key and is
+    marked for Write all. Two possible cards, or the same job card twice,
+    are left for Check manually.
+    """
+    notes = {}
+    bulk_keys = set()
+    conflict_ids = set()
+    conflict_reasons = {}
+    cards = [(key, row) for key, rows in track_groups.items() for row in rows]
+    taken = set()
+    for key, rows in tally_groups.items():
+        if _exact_in_window(track_groups, key, rows):
+            taken.add(key)
+
+    for src_key, rows in list(tally_groups.items()):
+        if _exact_in_window(track_groups, src_key, rows):
+            continue
+        bill_on = _bill_on(rows)
+        if not bill_on or not src_key[2]:
+            continue
+        year, jc, vehicle = src_key
+        branch = rows[0].branch
+        rule4 = []
+        rule3 = []
+        for ckey, card in cards:
+            if not _in_card_window(card.on, bill_on) or card.on != bill_on:
+                continue
+            if ckey[1] == jc and _same_branch(card.branch, branch):
+                distance = _plate_distance(card.vehicle, vehicle)
+                if distance in (1, 2) and ckey not in rule4:
+                    rule4.append(ckey)
+            if (
+                ckey not in taken
+                and ckey[1] != jc
+                and vehicle_key(card.vehicle) == vehicle_key(vehicle)
+                and ckey not in rule3
+            ):
+                rule3.append(ckey)
+        if (rule4 and rule3) or len(rule4) > 1 or len(rule3) > 1:
+            conflict_ids.update(id(row) for row in rows)
+            conflict_reasons[src_key] = (
+                "This bill matches more than one Tracksheet card. Nothing was written."
+            )
+            continue
+        if len(rule4) == 1:
+            bulk_keys.add(src_key)
+            continue
+        if len(rule3) == 1:
+            dest = rule3[0]
+            moving = {id(row) for row in rows}
+            tally_groups[src_key] = [row for row in tally_groups[src_key] if id(row) not in moving]
+            if not tally_groups[src_key]:
+                del tally_groups[src_key]
+            tally_groups[dest].extend(rows)
+            notes[dest] = f"The Tally bill carried JC {jc}."
+            taken.add(dest)
+
+    _pair_same_vehicle(track_groups, tally_groups, loose_bills, taken, bulk_keys, conflict_ids, notes)
+    placed = {id(row) for rows in tally_groups.values() for row in rows}
+    unplaced = [row for row in loose_bills if id(row) not in placed]
+    return notes, bulk_keys, conflict_ids, conflict_reasons, unplaced
+
+
+def _pair_same_vehicle(track_groups, tally_groups, loose_bills, taken, bulk_keys, conflict_ids, notes):
+    """Pair unmatched bills and cards for one vehicle in date order.
+
+    Used only when that vehicle has two or more bills or two or more cards
+    still unmatched. A bill whose job card is already on a card is not here.
+    """
+    free_bills = []
+    for key, rows in list(tally_groups.items()):
+        if key in bulk_keys or key in taken or not key[2]:
+            continue
+        if any(id(row) in conflict_ids for row in rows):
+            continue
+        if _exact_in_window(track_groups, key, rows):
+            continue
+        if any(card_key[1] == key[1] for card_key in track_groups):
+            continue
+        free_bills.append((key, rows, _bill_on(rows), key[2]))
+    for row in loose_bills:
+        if row.vehicle and row.on:
+            free_bills.append((None, [row], row.on, row.vehicle))
+
+    free_cards = []
+    for key, rows in track_groups.items():
+        if key in taken or len(rows) != 1 or not key[2] or not rows[0].on:
+            continue
+        free_cards.append((key, rows[0].on, key[2]))
+
+    by_vehicle_bills = defaultdict(list)
+    by_vehicle_cards = defaultdict(list)
+    for item in free_bills:
+        by_vehicle_bills[vehicle_key(item[3])].append(item)
+    for item in free_cards:
+        by_vehicle_cards[vehicle_key(item[2])].append(item)
+
+    for vehicle, bills in by_vehicle_bills.items():
+        cards = by_vehicle_cards.get(vehicle, [])
+        if len(bills) < 2 and len(cards) < 2:
+            continue
+        usable_cards = [
+            card for card in cards
+            if any(bill[2] and _in_card_window(card[1], bill[2]) for bill in bills)
+        ]
+        usable_bills = [
+            bill for bill in bills
+            if bill[2] and any(_in_card_window(card[1], bill[2]) for card in usable_cards)
+        ]
+        if len(usable_bills) != len(usable_cards) or not usable_bills:
+            continue
+        if len({card[1] for card in usable_cards}) != len(usable_cards):
+            continue
+        ordered_bills = sorted(usable_bills, key=lambda item: (item[2], item[0] or ("", "", "")))
+        ordered_cards = sorted(usable_cards, key=lambda item: (item[1], item[0]))
+        if not all(_in_card_window(card[1], bill[2]) for bill, card in zip(ordered_bills, ordered_cards)):
+            continue
+        for bill, card in zip(ordered_bills, ordered_cards):
+            src_key, rows, _when, _vehicle = bill
+            dest = card[0]
+            if src_key is not None and src_key in tally_groups:
+                moving = {id(row) for row in rows}
+                tally_groups[src_key] = [row for row in tally_groups[src_key] if id(row) not in moving]
+                if not tally_groups[src_key]:
+                    del tally_groups[src_key]
+            tally_groups[dest].extend(rows)
+            printed = rows[0].job_card
+            if printed and printed != dest[1]:
+                notes[dest] = f"The Tally bill carried JC {printed}."
+            taken.add(dest)
+
+
 def _assign_vehicle_by_customer(track_records, tally_records):
     """Use the Tally vehicle when the Tracksheet registration is not a vehicle number.
 
-    The job card and the customer name have to be the same, and that job card's
-    bills have to show one vehicle. A different customer stays apart.
+    The job card and the branch have to be the same, and that job card's bills
+    have to show one vehicle. The customer name is not required.
     """
     bills_for = defaultdict(list)
     for record in tally_records:
@@ -809,7 +1126,7 @@ def _assign_vehicle_by_customer(track_records, tally_records):
             continue
         bills = bills_for.get((record.financial_year, record.job_card), [])
         vehicles = {row.vehicle for row in bills}
-        agreed = [row for row in bills if same_customer(record.customer, row.customer)]
+        agreed = [row for row in bills if _same_branch(record.branch, row.branch)]
         agreed_vehicles = {row.vehicle for row in agreed}
         if len(vehicles) == 1 and len(agreed_vehicles) == 1:
             vehicle = next(iter(agreed_vehicles))
@@ -820,10 +1137,111 @@ def _assign_vehicle_by_customer(track_records, tally_records):
     return filled, taken
 
 
-def compare(track_records, tally_records, service_types=None, suggestion_records=None):
-    track_records, tally_records, suggestion_records = _one_spelling_per_vehicle(
-        track_records, tally_records, suggestion_records
+def _normalize_claim_bill(record):
+    """Keep the job card and vehicle written on the claim bill itself."""
+    found_card, found_vehicle = claim_identity(record.narration, record.reference)
+    plate = "" if found_vehicle else (loose_plate(record.narration) or loose_plate(record.reference))
+    if (
+        record.job_card == found_card
+        and record.vehicle == found_vehicle
+        and record.plate_text == plate
+    ):
+        return record
+    return replace(
+        record,
+        job_card=found_card,
+        vehicle=found_vehicle,
+        plate_text=plate,
     )
+
+
+def _cards_for_claim_jc(job_card_number, branch, track_records):
+    """One entry per year and vehicle. Duplicate rows of the same card count once."""
+    found = {}
+    for row in track_records:
+        if row.job_card != job_card_number or not _same_branch(row.branch, branch):
+            continue
+        vehicle = vehicle_key(row.vehicle) if row.vehicle else ""
+        found.setdefault((row.financial_year, vehicle), row)
+    return list(found.values())
+
+
+def _cards_for_claim_vehicle(vehicle, branch, track_records):
+    """One entry per job card. Cards outside this compare are not in the list."""
+    wanted = vehicle_key(vehicle)
+    found = {}
+    for row in track_records:
+        if not row.job_card or not row.vehicle or not _same_branch(row.branch, branch):
+            continue
+        if vehicle_key(row.vehicle) != wanted:
+            continue
+        found.setdefault((row.financial_year, row.job_card), row)
+    return list(found.values())
+
+
+def _place_claim_bills(claim_bills, track_records, links, notes):
+    """Voucher status only. A claim bill is not added to a job card."""
+    for bill in claim_bills:
+        jc_narration = job_card(bill.narration)
+        jc_reference = job_card(bill.reference)
+        vehicle_narration = vehicle_in_narration(bill.narration)
+        vehicle_reference = vehicle_in_narration(bill.reference)
+        found_card = jc_narration or jc_reference
+        if found_card:
+            place = "narration" if jc_narration else "reference"
+            cards = _cards_for_claim_jc(found_card, bill.branch, track_records)
+            if len(cards) == 1:
+                _link_bills(links, [bill], MATCHED, cards[0].job_card)
+                notes[id(bill)] = f"Claim bill. JC {found_card} was in the {place}."
+            elif len(cards) > 1:
+                _link_bills(links, [bill], CHECK, "")
+                notes[id(bill)] = (
+                    f"Claim bill. JC {found_card} is on more than one job card. Nothing was chosen."
+                )
+            else:
+                _link_bills(links, [bill], NO_JOB_CARD, "")
+                notes[id(bill)] = (
+                    f"Claim bill. JC {found_card} is in the {place}. No job card on the Tracksheet."
+                )
+            continue
+        found_vehicle = vehicle_narration or vehicle_reference
+        if found_vehicle:
+            place = "narration" if vehicle_narration else "reference"
+            cards = _cards_for_claim_vehicle(found_vehicle, bill.branch, track_records)
+            if len(cards) == 1:
+                _link_bills(links, [bill], MATCHED, cards[0].job_card)
+                notes[id(bill)] = f"Claim bill. The vehicle was in the {place}."
+            elif len(cards) > 1:
+                _link_bills(links, [bill], CHECK, "")
+                notes[id(bill)] = (
+                    "Claim bill. This vehicle is on more than one job card. Nothing was chosen."
+                )
+            else:
+                _link_bills(links, [bill], NO_JOB_CARD, "")
+                notes[id(bill)] = (
+                    f"Claim bill. The vehicle was in the {place}. No job card on the Tracksheet."
+                )
+            continue
+        _link_bills(links, [bill], NO_JOB_CARD, "")
+        notes[id(bill)] = (
+            "Claim bill. No vehicle or job card number in the narration or the reference."
+        )
+
+
+def compare(track_records, tally_records, service_types=None, suggestion_records=None):
+    incoming = []
+    claim_bills = []
+    for record in tally_records or []:
+        if is_left_out_sale(record.voucher_type):
+            continue
+        if is_claim_bill(record.voucher_type):
+            claim_bills.append(_normalize_claim_bill(record))
+            continue
+        incoming.append(record)
+    track_records, tally_records, suggestion_records = _one_spelling_per_vehicle(
+        track_records, incoming, suggestion_records
+    )
+    track_records, claim_bills, _ = _one_spelling_per_vehicle(track_records, claim_bills, [])
     tally_records = _year_from_sheet(track_records, tally_records)
     chosen = None
     if service_types is not None:
@@ -876,11 +1294,16 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
     for year, card, vehicle in track_groups:
         vehicles_for_card[(year, card)].add(vehicle)
 
+    links = {}
+    loose_bills = []
     for record in tally_records:
         if record.job_card:
             tally_by_jc[record.job_card].append(record)
 
         if not record.job_card:
+            if record.vehicle and record.on:
+                loose_bills.append(record)
+                continue
             outcome = Outcome(
                 mark=CHECK,
                 reason="This Tally bill has no job card number or no vehicle number. Nothing was changed.",
@@ -895,6 +1318,7 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
             )
             _copy_job_fields(outcome, [record])
             _stamp_tally(outcome, [record])
+            _link_bills(links, [record], NO_JOB_CARD, "")
             outcomes.append(_set_category(outcome, ONE_MATCH))
             continue
 
@@ -954,10 +1378,36 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                         "Check it before adding a job card. "
                         + sentence
                     )
+                    _link_bills(links, [record], NO_JOB_CARD, "")
+                elif len(vehicles) > 1 or only_vehicle:
+                    _link_bills(links, [record], CHECK, record.job_card)
+                else:
+                    _link_bills(links, [record], NO_JOB_CARD, "")
                 outcomes.append(_set_category(outcome, ONE_MATCH))
                 continue
 
         tally_groups[_key(record)].append(record)
+
+    pair_notes, bulk_keys, conflict_ids, conflict_reasons, unplaced = _apply_match_rules(
+        track_groups, tally_groups, loose_bills
+    )
+    for record in unplaced:
+        outcome = Outcome(
+            mark=CHECK,
+            reason="This Tally bill has no job card number or no vehicle number. Nothing was changed.",
+            job_card=record.job_card,
+            vehicle=record.vehicle,
+            customer=record.customer,
+            when=format_date(record.on),
+            branch=record.branch,
+            tally_bills=_bills([record]),
+            service=record.voucher_type,
+            amount=record.amount,
+        )
+        _copy_job_fields(outcome, [record])
+        _stamp_tally(outcome, [record])
+        _link_bills(links, [record], NO_JOB_CARD, "")
+        outcomes.append(_set_category(outcome, ONE_MATCH))
 
     card_groups = defaultdict(list)
     for key, rows in track_groups.items():
@@ -988,9 +1438,13 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
         described.tally_bills = _bills(tally_members)
         _stamp_sheet(described, members)
         _stamp_tally(described, tally_members)
+        _link_bills(links, tally_members, CHECK, card)
         outcomes.append(_set_category(described, ONE_MATCH))
         for vehicle in vehicles:
             handled.add((year, card, vehicle))
+            service_key = (year, card, vehicle)
+            services = [] if service_key in ambiguous_keys else attached.get(service_key, [])
+            _link_bills(links, services, CHECK, card)
 
     near_cards = [
         record
@@ -1003,9 +1457,15 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
             continue
         track_rows = track_groups.get(key, [])
         tally_rows = tally_groups.get(key, [])
+        bill_on = _bill_on(tally_rows)
+        if tally_rows and bill_on:
+            track_rows = [row for row in track_rows if _in_card_window(row.on, bill_on)]
 
         if len(track_rows) > 1 and tally_rows:
             outcomes.append(_duplicate_outcome(track_rows, tally_rows))
+            _link_bills(links, tally_rows, CHECK, track_rows[0].job_card)
+            services = [] if key in ambiguous_keys else attached.get(key, [])
+            _link_bills(links, services, CHECK, track_rows[0].job_card)
             continue
         if len(track_rows) > 1:
             for cluster in _date_clusters(track_rows):
@@ -1019,6 +1479,7 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
             track_bills = _bill_set(track_rows)
             tally_bills = _bill_set(tally_rows)
             described = _describe(track_rows + tally_rows)
+            described.job_card = track_rows[0].job_card
             _stamp_sheet(described, track_rows)
             _stamp_tally(described, tally_rows)
             described.track_bill = _bills(track_rows)
@@ -1039,9 +1500,11 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
             tally_on = next((row.on for row in tally_rows if row.on), None)
             if track_on and tally_on and track_on != tally_on:
                 date_note = (
-                    f" The job card date {format_date(track_on)} differs from bill date "
+                    f" The job card date {format_date(track_on)} differs from the Tally bill date "
                     f"{format_date(tally_on)}."
                 )
+            if key in pair_notes:
+                date_note += " " + pair_notes[key]
             if key in inferred_vehicle_keys:
                 date_note += (
                     " Tally had no vehicle number, so this was matched to the only "
@@ -1050,7 +1513,7 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
             if key in customer_vehicle_keys:
                 date_note += (
                     " The Tracksheet registration was not a vehicle number, so this "
-                    "was matched by the job card and customer name."
+                    "was matched by the job card and the branch."
                 )
 
             ambiguous = key in ambiguous_keys
@@ -1067,7 +1530,9 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                 fill_spares = tally_spares
 
             def _emit(outcome, category):
-                _apply_fill_display(outcome, fill if not ambiguous else combine_fill(tally_rows, []), tally_rows, ambiguous)
+                shown = fill if not ambiguous else combine_fill(tally_rows, [])
+                _apply_fill_display(outcome, shown, tally_rows, ambiguous)
+                _hold_for_amount_gap(outcome, shown)
                 if not outcome.category:
                     _set_category(outcome, category)
                 outcomes.append(outcome)
@@ -1092,7 +1557,10 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                     if tally_total:
                         described.amount = format_money(tally_total)
                 billed = _billed_vas_words(fill, tally_vas)
-                decision = decide_vas(sheet.vas, billed)
+                decision = _vas_for_bill_dates(
+                    decide_vas(sheet.vas, billed),
+                    list(tally_rows) + list(services),
+                )
                 if fill and not ambiguous:
                     fill = dict(fill)
                     fill["billed_vas"] = list(billed)
@@ -1102,7 +1570,6 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                 spares_same = money_matches(sheet.spares, fill_spares)
                 total_same = money_matches(track_bill_total(sheet), tally_total)
                 vas_same = vas_text_matches(sheet.vas, decision)
-                items_same = _item_name_keys(sheet.items) == _item_name_keys(described.items)
                 described.vas = ", ".join(decision["proposed"])
                 described.tally_vas = ", ".join(billed)
                 blocked = _blocked_vas_reason(fill, decision)
@@ -1119,7 +1586,7 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                 elif review:
                     described.mark = CHECK
                     differ = _money_differences(
-                        bills_same, labour_same, spares_same, total_same, items_same
+                        bills_same, labour_same, spares_same, total_same
                     )
                     extra = ""
                     if differ:
@@ -1139,12 +1606,11 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                     and spares_same
                     and total_same
                     and vas_same
-                    and items_same
                 ):
                     described.mark = KEEP
                     described.reason = (
                         "Job card, vehicle, bill number, labour, spares, total, "
-                        "VAS, and items match."
+                        "and VAS match."
                         + date_note
                     )
                     _emit(described, BOTH_MATCH)
@@ -1159,7 +1625,6 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                         labour_same,
                         spares_same,
                         total_same,
-                        items_same,
                         vas_same=vas_same,
                     )
                     bits = []
@@ -1180,33 +1645,66 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                         + date_note
                     )
                     _emit(described, NOT_MATCHING)
+            voucher_status = MATCHED if described.mark in (ADDED, KEEP) else CHECK
+            _link_bills(links, tally_rows, voucher_status, track_rows[0].job_card)
+            _link_bills(links, services, voucher_status, track_rows[0].job_card)
             continue
 
         if tally_rows and not track_rows:
             year, card, tally_vehicle = key
-            other_vehicles = sorted(
-                {
-                    vehicle
-                    for (group_year, group_card, vehicle) in track_groups
-                    if group_year == year
-                    and group_card == card
-                    and vehicle
-                    and vehicle != tally_vehicle
-                }
-            )
+            if any(id(row) in conflict_ids for row in tally_rows):
+                described = _describe(tally_rows)
+                described.mark = CHECK
+                described.reason = conflict_reasons.get(
+                    key,
+                    "This bill matches more than one Tracksheet card. Nothing was written.",
+                )
+                _stamp_tally(described, tally_rows)
+                described.tally_bills = _bills(tally_rows)
+                if not described.category:
+                    _set_category(described, ONE_MATCH)
+                _link_bills(links, tally_rows, CHECK, "")
+                outcomes.append(described)
+                continue
+            other_vehicles = []
+            for (group_year, group_card, vehicle) in track_groups:
+                if group_year != year or group_card != card or not vehicle or vehicle == tally_vehicle:
+                    continue
+                members = [
+                    row for row in track_groups[(group_year, group_card, vehicle)]
+                    if _in_card_window(row.on, bill_on)
+                ]
+                if members:
+                    other_vehicles.append(vehicle)
+            other_vehicles = sorted(set(other_vehicles))
             if other_vehicles:
                 track_members = []
                 for vehicle in other_vehicles:
-                    track_members.extend(track_groups[(year, card, vehicle)])
+                    track_members.extend(
+                        row for row in track_groups[(year, card, vehicle)]
+                        if _in_card_window(row.on, bill_on)
+                    )
                 described = _describe(track_members + tally_rows)
                 described.mark = CHECK
                 sheet_list = " and ".join(other_vehicles)
-                described.reason = (
-                    f"Job Card {card} is on the Tracksheet for {sheet_list}. "
-                    f"The Tally bill is for {tally_vehicle}. "
-                    "The vehicle numbers do not match, so nothing was written. "
-                    "Check which number is correct."
-                )
+                distance = _plate_distance(sheet_list, tally_vehicle) if len(other_vehicles) == 1 else None
+                same_day = bool(track_members) and all(row.on == bill_on for row in track_members)
+                if key in bulk_keys and distance in (1, 2) and same_day and len(track_members) == 1:
+                    described.allow_bulk_write = True
+                    described.reason = (
+                        f"Job Card {card} is on the Tracksheet for {sheet_list}. "
+                        f"The Tally bill is for {tally_vehicle}. "
+                        "The vehicle numbers do not match. "
+                        "Bill #, Labour, Spares, Total, and VAS are ready to write. "
+                        "The Tracksheet vehicle stays."
+                    )
+                else:
+                    described.reason = (
+                        f"Job Card {card} is on the Tracksheet for {sheet_list}. "
+                        f"The Tally bill is for {tally_vehicle}. "
+                        "The vehicle numbers do not match, so nothing was written. "
+                        "Check which number is correct."
+                    )
                 described.customer = track_members[0].customer or described.customer
                 described.vehicle = f"{sheet_list} / {tally_vehicle}"
                 _stamp_sheet(described, track_members)
@@ -1223,8 +1721,14 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                 )
                 described.track_bill = _bills(track_members)
                 described.mark = CHECK
+                _hold_for_amount_gap(
+                    described,
+                    fill if key not in ambiguous_keys else combine_fill(tally_rows, []),
+                )
                 if not described.category:
                     _set_category(described, ONE_MATCH)
+                _link_bills(links, tally_rows, CHECK, track_members[0].job_card)
+                _link_bills(links, services, CHECK, track_members[0].job_card)
                 outcomes.append(described)
                 continue
             described = _describe(tally_rows)
@@ -1259,6 +1763,8 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                 described.suggest_job_card = suggestion.job_card
                 described.suggest_vehicle = suggestion.vehicle
                 described.reason = f"{described.reason} {sentence}"
+            _link_bills(links, tally_rows, NO_JOB_CARD, "")
+            _link_bills(links, services, NO_JOB_CARD, "")
             outcomes.append(described)
             continue
 
@@ -1277,17 +1783,27 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
 
     for bill in unassigned:
         outcomes.append(_unassigned_service_outcome(bill))
+        _link_bills(links, [bill], NO_JOB_CARD, "")
+
+    for bill in service_bills:
+        if id(bill) not in links:
+            _link_bills(links, [bill], CHECK, "")
 
     for bill in zero_bills:
         outcomes.append(_zero_bill_outcome(bill))
+        _link_bills(links, [bill], CHECK, "")
+
+    _place_claim_bills(claim_bills, track_records, links, service_notes)
 
     track_from, track_to = _span(track_records)
     tally_from, tally_to = _span(tally_records)
     return CompareResult(
         outcomes=outcomes,
         vouchers=_voucher_rows(
-            list(tally_records) + list(service_bills) + list(zero_bills),
+            list(tally_records) + list(service_bills) + list(zero_bills) + list(claim_bills),
             service_notes,
+            links,
+            _read_stamp(),
         ),
         track_rows=len(track_records),
         tally_rows=len(tally_records) + sum(1 for bill in zero_bills if not _service(bill)),

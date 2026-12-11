@@ -89,7 +89,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the date column labels JC date and Bill date', (tester) async {
+  testWidgets('the date column labels Job card date and Tally bill date', (tester) async {
     tester.view.physicalSize = const Size(800, 400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -141,9 +141,9 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('JC date'), findsOneWidget);
+    expect(find.text('Job card date'), findsOneWidget);
     expect(find.text('25 Sep 2026'), findsOneWidget);
-    expect(find.text('Bill date'), findsOneWidget);
+    expect(find.text('Tally bill date'), findsOneWidget);
     expect(find.text('28 Sep 2026'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

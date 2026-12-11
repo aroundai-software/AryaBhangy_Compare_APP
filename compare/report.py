@@ -14,7 +14,8 @@ JOB_HEADERS = [
     "Service Type",
     "Adviser",
     "Technician",
-    "VAS Canvassed",
+    "Tracksheet VAS",
+    "Tally VAS",
     "Items",
     "Bill Number",
     "Labour (before GST)",
@@ -27,14 +28,19 @@ VOUCHER_HEADERS = [
     "Voucher Number",
     "Date",
     "Branch",
+    "Voucher Type",
     "Registration",
     "JC Number",
-    "Has Job Card",
+    "Job Card Row",
     "Labour",
     "Spares",
     "VAS",
+    "Total",
+    "Ledger Lines",
     "Item Lines",
+    "Status",
     "Note",
+    "Read At",
 ]
 
 HEADER_FILL = PatternFill("solid", fgColor="1F4D3A")
@@ -84,7 +90,8 @@ def _job_cells(outcome):
         outcome.service,
         outcome.adviser,
         outcome.technician,
-        outcome.vas,
+        outcome.sheet_vas,
+        outcome.tally_vas,
         outcome.items,
         outcome.track_bill,
         outcome.labour,
@@ -99,14 +106,19 @@ def _voucher_cells(row):
         row.voucher_number,
         row.when,
         row.branch,
+        row.voucher_type,
         row.registration,
         row.job_card,
-        "Yes" if row.has_job_card else "No",
+        row.job_card_row,
         row.labour,
         row.spares,
         row.vas,
+        row.total,
+        row.ledgers,
         row.items,
+        row.status,
         row.note,
+        row.read_at,
     ]
 
 
@@ -141,8 +153,8 @@ def _autosize(sheet, widths):
     sheet.auto_filter.ref = f"A1:{get_column_letter(sheet.max_column)}{max(sheet.max_row, 1)}"
 
 
-JOB_WIDTHS = [18, 12, 14, 14, 24, 14, 12, 12, 22, 40, 12, 10, 10, 48]
-VOUCHER_WIDTHS = [22, 14, 12, 14, 12, 12, 10, 10, 22, 40, 28]
+JOB_WIDTHS = [18, 12, 14, 14, 24, 14, 12, 12, 22, 22, 40, 12, 10, 10, 14, 48]
+VOUCHER_WIDTHS = [22, 14, 14, 24, 16, 12, 14, 12, 12, 22, 12, 36, 40, 16, 36, 18]
 
 
 def write_report(path, lines, outcomes, vouchers=None):

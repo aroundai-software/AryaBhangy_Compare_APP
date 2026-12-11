@@ -45,6 +45,61 @@ String? latestToFor({
 
 bool _sameText(String left, String right) => left.trim() == right.trim();
 
+/// Tally spells this branch with two L's. The Tracksheet spells it with one.
+String _companyForBranchMatch(String companyName) {
+  return companyName.toLowerCase().replaceAll('angamally', 'angamaly');
+}
+
+/// The branch named in the open Tally company. The longer name wins.
+String companyBranch(String companyName, List<String> branches) {
+  final folded = _companyForBranchMatch(companyName);
+  String? matched;
+  for (final name in branches) {
+    if (name.isEmpty || name == allBranches) {
+      continue;
+    }
+    if (folded.contains(name.toLowerCase())) {
+      if (matched == null || name.length > matched.length) {
+        matched = name;
+      }
+    }
+  }
+  return matched ?? '';
+}
+
+/// Shown when the selected branch is not the company open in Tally.
+class BranchCompanyMismatch {
+  const BranchCompanyMismatch({required this.tally, required this.app});
+
+  final String tally;
+  final String app;
+
+  static const title = 'Branch and Company opened in tally differ';
+
+  String get body =>
+      'Tally : $tally\nApp : $app\n\nchoose the correct company or branch';
+}
+
+/// Null when the compare can start.
+BranchCompanyMismatch? branchMismatch({
+  required String selected,
+  required String companyName,
+  required List<String> branches,
+}) {
+  final found = companyBranch(companyName, branches);
+  final chosen = selected.trim().isEmpty ? allBranches : selected.trim();
+  final company = companyName.trim().isEmpty
+      ? 'the open company'
+      : companyName.trim();
+  if (found.isEmpty) {
+    return BranchCompanyMismatch(tally: company, app: chosen);
+  }
+  if (chosen != allBranches && chosen.toLowerCase() != found.toLowerCase()) {
+    return BranchCompanyMismatch(tally: found, app: chosen);
+  }
+  return null;
+}
+
 bool _savedAfter(DateTime? candidate, DateTime? current) {
   if (candidate == null) {
     return false;
@@ -390,7 +445,8 @@ class CompareController extends ChangeNotifier {
   }
 
   bool _isBulkRow(OutcomeRow row) =>
-      row.jobCard.isNotEmpty && row.mark == statusAdded;
+      row.jobCard.isNotEmpty &&
+      (row.mark == statusAdded || row.allowBulkWrite);
 
   bool _isPendingBulkRow(OutcomeRow row, String? runId) =>
       _isBulkRow(row) && !wasWritten(row, runId: runId);
@@ -465,30 +521,30 @@ class CompareController extends ChangeNotifier {
             'vas': row.vas,
             'vas_mode': vasMode,
             'sheet_vas': row.sheetVas,
-            'items': row.items,
+            'bill_date': row.tallyWhen,
             'sheet_row_id': row.sheetRowId,
           },
       ],
     });
   }
 
-  Future<void> syncFromLast() async {
+  Future<BranchCompanyMismatch?> syncFromLast() async {
     if (busy) {
-      return;
+      return null;
     }
     if (!tallyOnline || company.isEmpty) {
       lastError =
           'Tally is offline, or no company is loaded. Open a company in Tally first.';
       status = lastError!;
       notifyListeners();
-      return;
+      return null;
     }
     final typesPrompt = voucherTypesPrompt;
     if (typesPrompt.isNotEmpty) {
       lastError = typesPrompt;
       status = typesPrompt;
       notifyListeners();
-      return;
+      return null;
     }
     final branch = _syncBranch();
     if (branch == null) {
@@ -496,7 +552,7 @@ class CompareController extends ChangeNotifier {
           'Choose the branch for this Tally company. Sync from last continues that branch only.';
       status = lastError!;
       notifyListeners();
-      return;
+      return null;
     }
     final runs = await _store.listHistory();
     final lastText = latestToFor(
@@ -511,7 +567,7 @@ class CompareController extends ChangeNotifier {
           'Run a compare with dates first for $branch. Sync from last continues the day after that.';
       status = lastError!;
       notifyListeners();
-      return;
+      return null;
     }
     final lastDay = DateTime(last.year, last.month, last.day);
     final start = lastDay.add(const Duration(days: 1));
@@ -521,55 +577,52 @@ class CompareController extends ChangeNotifier {
       lastError = 'Nothing new for $branch since ${formatDate(lastDay)}.';
       status = lastError!;
       notifyListeners();
-      return;
+      return null;
     }
     selectedBranch = branch;
     fromDate = start;
     toDate = today;
-    runCompare();
+    return runCompare();
   }
 
   String? _syncBranch() {
     if (selectedBranch != allBranches) {
       return selectedBranch;
     }
-    final folded = company.toLowerCase();
-    String? matched;
-    for (final name in branches) {
-      if (name == allBranches) {
-        continue;
-      }
-      if (folded.contains(name.toLowerCase())) {
-        if (matched == null || name.length > matched.length) {
-          matched = name;
-        }
-      }
-    }
-    return matched;
+    final matched = companyBranch(company, branches);
+    return matched.isEmpty ? null : matched;
   }
 
-  void runCompare() {
+  BranchCompanyMismatch? runCompare() {
     if (busy) {
-      return;
+      return null;
     }
     if (!tallyOnline || company.isEmpty) {
       lastError =
           'Tally is offline, or no company is loaded. Open a company in Tally first.';
       notifyListeners();
-      return;
+      return null;
     }
     final problem = _settingsProblem();
     if (problem != null) {
       lastError = problem;
       notifyListeners();
-      return;
+      return null;
     }
     final typesPrompt = voucherTypesPrompt;
     if (typesPrompt.isNotEmpty) {
       lastError = typesPrompt;
       status = typesPrompt;
       notifyListeners();
-      return;
+      return null;
+    }
+    final mismatch = branchMismatch(
+      selected: selectedBranch,
+      companyName: company,
+      branches: branches,
+    );
+    if (mismatch != null) {
+      return mismatch;
     }
     _sendSettings();
     busy = true;
@@ -588,6 +641,7 @@ class CompareController extends ChangeNotifier {
       'branch': selectedBranch,
       'voucher_types': List<String>.from(voucherTypesByCompany[company] ?? const []),
     });
+    return null;
   }
 
   String get voucherTypesPrompt {
@@ -1019,19 +1073,8 @@ class CompareController extends ChangeNotifier {
     if (companyName.isEmpty || selectedBranch != allBranches) {
       return;
     }
-    final folded = companyName.toLowerCase();
-    String? matched;
-    for (final name in branches) {
-      if (name == allBranches) {
-        continue;
-      }
-      if (folded.contains(name.toLowerCase())) {
-        if (matched == null || name.length > matched.length) {
-          matched = name;
-        }
-      }
-    }
-    if (matched != null) {
+    final matched = companyBranch(companyName, branches);
+    if (matched.isNotEmpty) {
       selectedBranch = matched;
     }
   }

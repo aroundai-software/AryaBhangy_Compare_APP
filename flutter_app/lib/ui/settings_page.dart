@@ -52,7 +52,7 @@ class _SettingsPageState extends State<SettingsPage> {
           });
         }
         final saveNote = practice
-            ? 'When this is on, Write can fill Bill #, Labour, Spares, Total, VAS, and Items on this website.'
+            ? 'When this is on, Write can fill Bill #, Labour, Spares, Total, and VAS on this website. On the demo Tracksheet it also fills Bill Date and Tally Checked.'
             : controller.liveWebsite
                 ? 'Saving stays off until the update token is in the app.'
                 : 'Saving stays off for this address.';
@@ -371,7 +371,7 @@ class _VoucherTypeDialogState extends State<_VoucherTypeDialog> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'Hirise Invoice Service is the job-card bill. Every other ticked type is a service bill. Leave receipts, journals, and parts sales unticked unless you mean to include them.',
+                    'Hirise Invoice Service is the job-card bill. A ticked service bill, such as SERVICE BILL -GST, joins the job card. Claim Bill-Labour and Claim Bill-Parts are read onto the Vouchers page only. Leave receipts, journals, and parts sales unticked. SALES-TEFLON-GST, SALES-ANTI-RUST-COATING-GST, and SALES-SAPRES-GST are not read.',
                     style: TextStyle(fontSize: 12, color: tsMuted, height: 1.35),
                   ),
                   const SizedBox(height: 10),

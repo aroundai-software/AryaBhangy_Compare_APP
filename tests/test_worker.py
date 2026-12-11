@@ -118,10 +118,11 @@ class WorkerProtocolTests(unittest.TestCase):
         ]
         with mock.patch.object(worker, "_watch_tally", lambda: None):
             with mock.patch("compare.worker.current_company", return_value="Arya Bhangy Motors, Aluva - (2025-2026)"):
-                with mock.patch("compare.worker.job_cards", return_value=track):
-                    with mock.patch("compare.worker.hirise_vouchers", return_value=tally):
-                        with mock.patch("compare.worker.job_cards_by_numbers", return_value=[]):
-                            worker.run()
+                with mock.patch("compare.worker.branch_names", return_value=["Aluva", "Bigwing Aluva", "Angamaly"]):
+                    with mock.patch("compare.worker.job_cards", return_value=track):
+                        with mock.patch("compare.worker.hirise_vouchers", return_value=tally):
+                            with mock.patch("compare.worker.job_cards_by_numbers", return_value=[]):
+                                worker.run()
         result_events = [event for event in fake.events() if event["event"] == "compare.result"]
         self.assertEqual(len(result_events), 1)
         payload = result_events[0]

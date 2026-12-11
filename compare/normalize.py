@@ -256,15 +256,74 @@ def is_hirise_invoice_service(value) -> bool:
     return " ".join(as_text(value).lower().split()) == HIRISE_INVOICE_SERVICE
 
 
+def _fold_bill_kind(value) -> str:
+    folded = as_text(value).upper().replace("_", " ").replace("-", " ")
+    return " ".join(folded.split())
+
+
 def is_service_bill(value) -> bool:
     """Aluva service bill (AMC, anti-rust, and similar). Not a receipt or journal.
 
     Tally's voucher type is "SERVICE BILL -GST". Older notes used "SERVICE BILL_GST".
     Branch types such as "SERVICE BILL - GST MARAMPILLY" are left out.
     """
-    folded = as_text(value).upper().replace("_", " ").replace("-", " ")
-    folded = " ".join(folded.split())
-    return folded == "SERVICE BILL GST"
+    return _fold_bill_kind(value) == "SERVICE BILL GST"
+
+
+_CLAIM_BILLS = {"CLAIM BILL LABOUR", "CLAIM BILL PARTS"}
+# Vehicle and accessory sales. They are not workshop jobs.
+_LEFT_OUT_SALES = {
+    "SALES TEFLON GST",
+    "SALES ANTI RUST COATING GST",
+    "SALES SAPRES GST",
+}
+
+
+def is_claim_bill(value) -> bool:
+    """Insurer claim for labour or parts. Not a job-card bill and not a service bill."""
+    return _fold_bill_kind(value) in _CLAIM_BILLS
+
+
+def is_left_out_sale(value) -> bool:
+    """Teflon, anti-rust coating, and sapres sales. These are not read."""
+    return _fold_bill_kind(value) in _LEFT_OUT_SALES
+
+
+def claim_identity(narration, reference=""):
+    """Job card and vehicle written on a claim bill.
+
+    The party name is not used. The HiRise order token is skipped, so a dealer
+    code inside that token is not read as the vehicle.
+    """
+    narration = as_text(narration)
+    reference = as_text(reference)
+    return (
+        job_card(narration) or job_card(reference),
+        vehicle_in_narration(narration) or vehicle_in_narration(reference),
+    )
+
+
+def voucher_types_to_read(names):
+    """Ticked types, without the three sales types that are left out."""
+    chosen = []
+    for name in names or []:
+        text = as_text(name)
+        if text and not is_left_out_sale(text) and text not in chosen:
+            chosen.append(text)
+    return chosen
+
+
+def service_type_names(names):
+    """Ticked types that join a job card as a service bill."""
+    chosen = []
+    for name in names or []:
+        text = as_text(name)
+        if not text or text in chosen:
+            continue
+        if is_hirise_invoice_service(text) or is_claim_bill(text) or is_left_out_sale(text):
+            continue
+        chosen.append(text)
+    return chosen
 
 
 def bill_number(value) -> str:

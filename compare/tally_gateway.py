@@ -20,8 +20,10 @@ from compare.normalize import (
     bill_number,
     financial_year,
     financial_year_from_order,
+    claim_identity,
+    is_claim_bill,
     is_hirise_invoice_service,
-    is_service_bill,
+    is_left_out_sale,
     job_card,
     loose_plate,
     vehicle_cell,
@@ -410,6 +412,9 @@ def hirise_between(start, end, timeout=45, voucher_types=None):
     names = [as_text(name) for name in (voucher_types or (HIRISE, *SERVICE_BILL_NAMES)) if as_text(name)]
     if not names:
         names = [HIRISE, *SERVICE_BILL_NAMES]
+    names = [name for name in names if not is_left_out_sale(name)]
+    if not names:
+        return []
     # A comma inside a ledger or stock name splits the export. Load the open
     # company's real comma names first. Ledger pieces join when the counts do
     # not match. Stock pieces join only when they spell one stock item.
@@ -453,7 +458,7 @@ def hirise_between(start, end, timeout=45, voucher_types=None):
       <SCROLLED>Vertical</SCROLLED>
      </PART>
      <LINE NAME="Hirise Lines">
-      <FIELDS>HLDate, HLNo, HLParty, HLNarr, HLItems, HLLedges, HLLedAmts, HLType, HLCancelled</FIELDS>
+      <FIELDS>HLDate, HLNo, HLParty, HLNarr, HLRef, HLItems, HLLedges, HLLedAmts, HLType, HLCancelled</FIELDS>
       <XMLTAG>BILL</XMLTAG>
      </LINE>
      <FIELD NAME="HLDate"><SET>$Date</SET><XMLTAG>DATE</XMLTAG></FIELD>
@@ -463,6 +468,7 @@ def hirise_between(start, end, timeout=45, voucher_types=None):
      <!-- FullList (not EXPLODE — EXPLODE crashed Tally TDL). Plain $StockItemName:
           a formula inside FullList returned blank ITEMS. A comma inside a stock
           name is joined later only when that name is a stock item. -->
+     <FIELD NAME="HLRef"><SET>$Reference</SET><XMLTAG>REF</XMLTAG></FIELD>
      <FIELD NAME="HLItems"><SET>$$FullList:AllInventoryEntries:$StockItemName</SET><XMLTAG>ITEMS</XMLTAG></FIELD>
      <FIELD NAME="HLLedges"><SET>$$FullList:AllLedgerEntries:$LedgerName</SET><XMLTAG>LEDGERS</XMLTAG></FIELD>
      <FIELD NAME="HLLedAmts"><SET>$$FullList:AllLedgerEntries:$Amount</SET><XMLTAG>LEDAMTS</XMLTAG></FIELD>
@@ -472,7 +478,7 @@ def hirise_between(start, end, timeout=45, voucher_types=None):
       <TYPE>Voucher</TYPE>
       <BELONGSTO>Yes</BELONGSTO>
       <FILTER>HLKeep</FILTER>
-      <FETCH>PartyLedgerName, Narration, VoucherTypeName, IsCancelled, AllInventoryEntries, AllInventoryEntries.StockItemName, AllLedgerEntries, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount</FETCH>
+      <FETCH>PartyLedgerName, Narration, Reference, VoucherTypeName, IsCancelled, AllInventoryEntries, AllInventoryEntries.StockItemName, AllLedgerEntries, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount</FETCH>
      </COLLECTION>
      <SYSTEM TYPE="Formulae" NAME="HLKeep">{keep}</SYSTEM>
     </TDLMESSAGE>
@@ -697,6 +703,15 @@ def _vouchers_from_xml(text, allowed=None):
         )
         if not vehicle:
             vehicle = vehicle_cell(party)
+        voucher_type = voucher_type or HIRISE
+        found_card, found_vehicle, found_plate = _bill_identity(
+            voucher_type,
+            narration,
+            reference,
+            job_card(narration) or job_card(reference),
+            vehicle,
+            "" if vehicle else (loose_plate(party) or loose_plate(narration) or loose_plate(reference)),
+        )
         records.append(
             Record(
                 source="tally",
@@ -705,17 +720,19 @@ def _vouchers_from_xml(text, allowed=None):
                 financial_year=financial_year_from_order(narration)
                 or financial_year_from_order(reference)
                 or financial_year(on),
-        job_card=job_card(narration) or job_card(reference),
-        vehicle=vehicle,
-        plate_text="" if vehicle else (loose_plate(party) or loose_plate(narration) or loose_plate(reference)),
+                job_card=found_card,
+                vehicle=found_vehicle,
+                plate_text=found_plate,
                 customer=as_text(party).split("-")[0].strip(),
                 bill=bill_number(_child(node, "VOUCHERNUMBER")),
                 amount=_amount(_child(node, "AMOUNT")),
-                voucher_type=voucher_type or HIRISE,
+                voucher_type=voucher_type,
                 status="",
-                service=voucher_type or HIRISE,
+                service=voucher_type,
                 adviser="",
                 row_number=index,
+                narration=narration,
+                reference=reference,
             )
         )
     return records
@@ -724,6 +741,7 @@ def _vouchers_from_xml(text, allowed=None):
 def _record_from_bill(node, index):
     party = _child(node, "PARTY")
     narration = _child(node, "NARR")
+    reference = _child(node, "REF")
     on = as_date(_child(node, "DATE"))
     vehicle = vehicle_in_text(party) or vehicle_in_narration(narration)
     if not vehicle:
@@ -735,14 +753,22 @@ def _record_from_bill(node, index):
     classified = classify_voucher(items, ledgers, ledamts, party_name=party)
     ledgers = restore_ledger_text(ledgers, ledamts)
     voucher_type = _child(node, "VCHTYPE") or HIRISE
+    found_card, found_vehicle, found_plate = _bill_identity(
+        voucher_type,
+        narration,
+        reference,
+        job_card(narration),
+        vehicle,
+        "" if vehicle else (loose_plate(party) or loose_plate(narration)),
+    )
     return Record(
         source="tally",
         branch="",
         on=on,
         financial_year=financial_year_from_order(narration) or financial_year(on),
-        job_card=job_card(narration),
-        vehicle=vehicle,
-        plate_text="" if vehicle else (loose_plate(party) or loose_plate(narration)),
+        job_card=found_card,
+        vehicle=found_vehicle,
+        plate_text=found_plate,
         customer=as_text(party).split("-")[0].strip(),
         bill=bill_number(_child(node, "VCHNO")),
         amount=classified.get("grand_total")
@@ -760,7 +786,19 @@ def _record_from_bill(node, index):
         vas=classified["vas"],
         ledgers=ledgers,
         ledamts=ledamts,
+        narration=narration,
+        reference=reference,
     )
+
+
+def _bill_identity(voucher_type, narration, reference, job_card_value, vehicle, plate_text):
+    """Claim bills keep only the vehicle and job card written in the narration or reference."""
+    if not is_claim_bill(voucher_type):
+        return job_card_value, vehicle, plate_text
+    found_card, found_vehicle = claim_identity(narration, reference)
+    if found_vehicle:
+        return found_card, found_vehicle, ""
+    return found_card, "", loose_plate(narration) or loose_plate(reference)
 
 
 def _items_from_bill(node):

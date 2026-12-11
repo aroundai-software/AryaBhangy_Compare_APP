@@ -206,18 +206,19 @@ class BillDateWindowTests(unittest.TestCase):
         )
         bill = tally(on=date(2026, 11, 5), job_card="002100", vehicle="KL63K7411")
         result = compare([june, november], [bill])
-        self.assertEqual(result.count(ADDED), 0)
-        self.assertEqual(result.count(CHECK), 1)
-        self.assertIn("more than once", result.outcomes[0].reason)
-        self.assertIn("Jun", result.outcomes[0].when)
+        self.assertEqual(result.count(ADDED), 1)
+        self.assertEqual(result.count(CHECK), 0)
+        self.assertEqual(result.outcomes[0].job_card, "002100")
+        self.assertNotIn("more than once", result.outcomes[0].reason)
 
     def test_a_card_months_before_the_bill_still_matches(self):
         june = record(on=date(2026, 6, 1), job_card="002100", vehicle="KL63K7411")
         bill = tally(on=date(2026, 11, 5), job_card="002100", vehicle="KL63K7411")
         result = compare([june], [bill])
-        self.assertEqual(result.count(ADDED), 1)
-        self.assertEqual(result.count(CHECK), 0)
-        self.assertNotIn("not on the Tracksheet", result.outcomes[0].reason)
+        self.assertEqual(result.count(ADDED), 0)
+        self.assertEqual(result.count(CHECK), 1)
+        self.assertIn("not on the Tracksheet", result.outcomes[0].reason)
+        self.assertEqual(result.outcomes[0].suggest_job_card, "")
 
     def test_two_cards_near_the_bill_stay_a_duplicate(self):
         first = record(on=date(2026, 11, 2), job_card="002100", vehicle="KL63K7411")
@@ -251,11 +252,14 @@ class BillDateWindowTests(unittest.TestCase):
         result = compare([card], [bill])
         self.assertEqual(result.count(ADDED), 1)
 
-    def test_a_card_46_days_before_the_bill_still_matches(self):
+    def test_a_card_46_days_before_the_bill_is_left_out(self):
         card = record(on=date(2026, 9, 20), job_card="002100", vehicle="KL63K7411")
         bill = tally(on=date(2026, 11, 5), job_card="002100", vehicle="KL63K7411")
         result = compare([card], [bill])
-        self.assertEqual(result.count(ADDED), 1)
+        self.assertEqual(result.count(ADDED), 0)
+        self.assertEqual(result.count(CHECK), 1)
+        self.assertIn("not on the Tracksheet", result.outcomes[0].reason)
+        self.assertEqual(result.outcomes[0].suggest_job_card, "")
 
 
 class JobCardAndBranchTests(unittest.TestCase):

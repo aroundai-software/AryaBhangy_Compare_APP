@@ -51,6 +51,7 @@ class OutcomeRow {
     this.sheetRowId = 0,
     this.suggestJobCard = '',
     this.suggestVehicle = '',
+    this.allowBulkWrite = false,
   });
 
   final String mark;
@@ -94,6 +95,9 @@ class OutcomeRow {
   final String suggestJobCard;
   final String suggestVehicle;
 
+  /// Check manually row that Write all is allowed to save.
+  final bool allowBulkWrite;
+
   factory OutcomeRow.fromJson(Map<String, dynamic> json) {
     final mark = (json['mark'] ?? '').toString();
     final category = (json['category'] ?? '').toString();
@@ -136,6 +140,7 @@ class OutcomeRow {
       sheetRowId: int.tryParse('${json['sheet_row_id'] ?? ''}') ?? 0,
       suggestJobCard: (json['suggest_job_card'] ?? '').toString(),
       suggestVehicle: (json['suggest_vehicle'] ?? '').toString(),
+      allowBulkWrite: json['allow_bulk_write'] == true,
     );
   }
 
@@ -177,6 +182,7 @@ class OutcomeRow {
         'sheet_row_id': sheetRowId,
         'suggest_job_card': suggestJobCard,
         'suggest_vehicle': suggestVehicle,
+        'allow_bulk_write': allowBulkWrite,
       };
 }
 
@@ -193,6 +199,12 @@ class VoucherRowView {
     required this.vas,
     required this.items,
     required this.note,
+    this.voucherType = '',
+    this.jobCardRow = '',
+    this.total = '',
+    this.ledgers = '',
+    this.status = '',
+    this.readAt = '',
   });
 
   final String voucherNumber;
@@ -206,6 +218,12 @@ class VoucherRowView {
   final String vas;
   final String items;
   final String note;
+  final String voucherType;
+  final String jobCardRow;
+  final String total;
+  final String ledgers;
+  final String status;
+  final String readAt;
 
   factory VoucherRowView.fromJson(Map<String, dynamic> json) {
     return VoucherRowView(
@@ -220,6 +238,12 @@ class VoucherRowView {
       vas: (json['vas'] ?? '').toString(),
       items: (json['items'] ?? '').toString(),
       note: (json['note'] ?? '').toString(),
+      voucherType: (json['voucher_type'] ?? '').toString(),
+      jobCardRow: (json['job_card_row'] ?? '').toString(),
+      total: (json['total'] ?? '').toString(),
+      ledgers: (json['ledgers'] ?? '').toString(),
+      status: (json['status'] ?? '').toString(),
+      readAt: (json['read_at'] ?? '').toString(),
     );
   }
 
@@ -235,6 +259,12 @@ class VoucherRowView {
         'vas': vas,
         'items': items,
         'note': note,
+        'voucher_type': voucherType,
+        'job_card_row': jobCardRow,
+        'total': total,
+        'ledgers': ledgers,
+        'status': status,
+        'read_at': readAt,
       };
 }
 

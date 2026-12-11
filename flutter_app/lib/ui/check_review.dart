@@ -123,11 +123,11 @@ String plainRemark(
   }
 
   final date = RegExp(
-    r'Job [Cc]ard date (.+?) differs from bill date (.+?)\.',
+    r'Job [Cc]ard date (.+?) differs from (?:the Tally bill date|bill date) (.+?)\.',
   ).firstMatch(raw);
   final dateLine = date == null
       ? ''
-      : ' The job card date (${date.group(1)}) is different from the bill date (${date.group(2)}).';
+      : ' The job card date (${date.group(1)}) is different from the Tally bill date (${date.group(2)}).';
 
   final add = RegExp(r'Add on Tracksheet: ([^\n]+)').firstMatch(raw);
   if (add != null) {
@@ -148,7 +148,7 @@ String plainRemark(
       r'Service bill (.+?) on (.+?) for (.+?) was not added to a job\.',
     ).firstMatch(raw);
     if (service != null) {
-      return 'Service bill ${service.group(1)} on ${service.group(2)} for ${service.group(3)} could not be joined to one job. A service bill joins a job when its date falls between the job card date and the day after the Hirise bill. Nothing was written.';
+      return 'Service bill ${service.group(1)} on ${service.group(2)} for ${service.group(3)} could not be joined to one job. A service bill joins a job when its date falls between the job card date and 10 days after the Hirise bill. Nothing was written.';
     }
   }
 
@@ -400,7 +400,7 @@ class CheckComparePanel extends StatelessWidget {
                     _Line('Job card', row.jobCard),
                     _Line('Vehicle', row.vehicle),
                     _Line('Customer', row.customer),
-                    _Line('JC date', row.sheetWhen.trim().isNotEmpty ? row.sheetWhen : row.when),
+                    _Line('Job card date', row.sheetWhen.trim().isNotEmpty ? row.sheetWhen : row.when),
                     _Line('Bill #', row.trackBill),
                     _Line('Status', row.status),
                   ],
@@ -412,7 +412,7 @@ class CheckComparePanel extends StatelessWidget {
                   title: 'Tally bill',
                   lines: [
                     _Line('Bill', row.tallyBills),
-                    if (row.tallyWhen.trim().isNotEmpty) _Line('Bill date', row.tallyWhen),
+                    if (row.tallyWhen.trim().isNotEmpty) _Line('Tally bill date', row.tallyWhen),
                     _Line('Labour', row.labour),
                     _Line('Spares', row.spares),
                     _Line('Total', row.amount),
@@ -1247,7 +1247,7 @@ class _DiffTable extends StatelessWidget {
       if (vehicleMismatch(row.reason) case (final sheet, final tally))
         ('Vehicle', sheet, tally),
       ('Bill #', _dash(_sheetBill()), _dash(row.tallyBills)),
-      ('JC date\nBill date', _dash(_sheetDate()), _dash(tallyDate)),
+      ('Job card date\nTally bill date', _dash(_sheetDate()), _dash(tallyDate)),
       ('Labour', _dash(_sheetMoney(row.sheetLabour)), _dash(_tallyMoney(row.tallyLabour, row.labour))),
       ('Spares', _dash(_sheetMoney(row.sheetSpares)), _dash(_tallyMoney(row.tallySpares, row.spares))),
       ('Total', _dash(_sheetMoney(row.sheetTotal)), _dash(_tallyMoney(row.tallyTotal, row.amount))),

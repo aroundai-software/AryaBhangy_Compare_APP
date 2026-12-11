@@ -698,6 +698,7 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
         "labour": 0.0,
         "spares": 0.0,
         "total": 0.0,
+        "gst": 0.0,
         "vas": [],
         "vas_amounts": {},
         "unknown": [],
@@ -721,6 +722,7 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
     labour = 0.0
     spares = 0.0
     total = 0.0
+    gst = 0.0
     vas_amounts = {}
     vas_order = []
 
@@ -738,6 +740,8 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
                 total = max(total, abs(amount))
             continue
         if _is_gst_line(name) or _is_round_or_adjust(name):
+            if _is_gst_line(name) and amount:
+                gst += abs(amount)
             continue
         if _is_discount(name):
             # Tally shows (-)68 and often sends 68. Either sign comes off labour.
@@ -770,6 +774,7 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
         "labour": round(labour, 2),
         "spares": round(spares, 2),
         "total": round(total, 2),
+        "gst": round(gst, 2),
         "vas": vas_names,
         "vas_amounts": {word: round(value, 2) for word, value in vas_amounts.items()},
         "unknown": [],

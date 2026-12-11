@@ -307,7 +307,7 @@ def story():
                 "<b>Tally port.</b> Type the same port number you set in Tally. If Tally shows 9000, type 9000.",
                 "<b>Website.</b> Type the demo Tracksheet address: https://aryabhangytracksheetdemo.vercel.app/",
                 "Turn on <b>Allow saving on the Tracksheet</b>. Write stays off until this switch is on. "
-                "Saving fills Bill #, Labour, Spares, Total, VAS, and Items on the demo. "
+                "Saving fills Bill #, Labour, Spares, Total, and VAS on the demo, plus Bill Date and Tally Checked. "
                 "The original Tracksheet is left as it is.",
                 "Click <b>Check connection</b>. Tally should show online, with the company name that is open. "
                 "The website should answer.",
@@ -338,9 +338,9 @@ def story():
         *cards(
             [
                 "<b>Add to track.</b> The job card and the vehicle match, and at least one of Bill #, "
-                "Labour, Spares, Total, VAS, or Items is different. These rows are ready to write. "
+                "Labour, Spares, Total, or VAS is different. These rows are ready to write. "
                 "The figures shown are from Tally.",
-                "<b>No change.</b> Bill #, Labour, Spares, Total, VAS, and Items already match. "
+                "<b>No change.</b> Bill #, Labour, Spares, Total, and VAS already match. "
                 "Leave these rows as they are.",
                 "<b>Check manually.</b> The app will not decide. Open these and look at them.",
                 "<b>Removed from sheet.</b> This card appears only when the count is more than zero. "
@@ -361,8 +361,8 @@ def story():
             "Parts on SERVICE-GST go into Spares. Labour charges go into Labour. GST is left out. "
             "VAS is a mapped word such as AMC, Chain Lube, or Teflon. Paid Service is labour and is not a VAS word. "
             "Write saves the compare VAS. An empty compare VAS clears the VAS field. "
-            "Items are the stock lines on the Hirise bill, one line each. A comma stays inside a line only when "
-            "that exact name is one stock item in Tally."
+            "Items are the stock lines on the Hirise bill, shown in the app, one line each. A comma stays inside a line only when "
+            "that exact name is one stock item in Tally. Write leaves the Items field on the demo card as it is."
         ),
         P("5. Write the result to the demo", "heading"),
         P("Write every Added row", "subhead"),

@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import traceback
-from datetime import timedelta
+from datetime import date, timedelta
 
 from compare.engine import (
     ADDED,
@@ -25,12 +25,18 @@ from compare.engine import (
     compare,
     NEAR_MATCH_DAYS,
 )
-from compare.normalize import as_date, bill_compare_key, format_date, is_hirise_invoice_service
+from compare.normalize import (
+    as_date,
+    bill_compare_key,
+    format_date,
+    service_type_names,
+    voucher_types_to_read,
+)
 from compare.records import Outcome, VoucherRow
 from compare.report import summary_lines, write_report
 from compare.session import (
     ALL_BRANCHES,
-    branches_in,
+    branch_guard,
     company_branch,
     filter_records,
     merge_tracksheet_for_tally_jcs,
@@ -265,7 +271,11 @@ class Worker:
             self.emit({"event": "error", "message": "From date is after To date."})
             return
         branch = (message.get("branch") or ALL_BRANCHES).strip() or ALL_BRANCHES
-        voucher_types = resolve_voucher_type_names(self._chosen_voucher_types(message))
+        voucher_types = voucher_types_to_read(
+            resolve_voucher_type_names(
+                voucher_types_to_read(self._chosen_voucher_types(message))
+            )
+        )
         if not voucher_types:
             self.emit(
                 {
@@ -296,6 +306,11 @@ class Worker:
                 raise RuntimeError(
                     "Tally is online, but no company is loaded. Open a company in Tally first."
                 )
+            listed = branch_names()
+            problem, found = branch_guard(branch, name, listed)
+            if problem:
+                raise RuntimeError(problem)
+            used = found if branch == ALL_BRANCHES else branch
 
             t0 = time.perf_counter()
             loaded = []
@@ -317,8 +332,6 @@ class Worker:
                 seen_track += len(chunk)
                 loaded.extend(chunk)
             phase["tracksheet_s"] = round(time.perf_counter() - t0, 2)
-            names = branches_in(loaded)
-            used = branch if branch and branch != ALL_BRANCHES else company_branch(name, names)
 
             t0 = time.perf_counter()
             tally_records = []
@@ -400,9 +413,7 @@ class Worker:
             phase["earlier_s"] = round(time.perf_counter() - t0, 2)
 
             t0 = time.perf_counter()
-            service_types = [
-                name for name in voucher_types if not is_hirise_invoice_service(name)
-            ]
+            service_types = service_type_names(voucher_types)
             result = compare(
                 track_records,
                 tally_records,
@@ -447,7 +458,7 @@ class Worker:
                     "not_matching": result.count_category(NOT_MATCHING),
                     "hirise_bills": len(tally_records),
                     "voucher_rows": len(result.vouchers),
-                    "branches": [ALL_BRANCHES, *sorted(set(names))],
+                    "branches": [ALL_BRANCHES, *sorted(set(listed))],
                     "rows": [_outcome_row(outcome) for outcome in result.outcomes],
                     "vouchers": [_voucher_row(row) for row in result.vouchers],
                     "timing": phase,
@@ -472,6 +483,7 @@ class Worker:
             if not allow:
                 raise RuntimeError("Turn on saving for the Tracksheet in Settings.")
             rows = message.get("rows") or []
+            checked_on = format_date(date.today())
             cards = []
             for row in rows:
                 if not isinstance(row, dict):
@@ -490,7 +502,8 @@ class Worker:
                         "spares": row.get("spares") or "",
                         "total": row.get("total") or "",
                         "vas": compare_vas,
-                        "items": row.get("items") or "",
+                        "bill_date": str(row.get("bill_date") or row.get("tally_when") or ""),
+                        "tally_checked": checked_on,
                         "sheet_row_id": _sheet_row_id(row.get("sheet_row_id")),
                     }
                 )
@@ -565,6 +578,8 @@ def _sheet_vehicle(row):
     """Write onto the Tracksheet registration when the bill's vehicle differs."""
     vehicle = str(row.get("vehicle") or "").strip()
     reason = str(row.get("reason") or "")
+    if "matched by the job card and the branch" in reason:
+        return ""
     if "vehicle numbers do not match" in reason and " / " in vehicle:
         sheet = vehicle.split(" / ", 1)[0].strip()
         if sheet and " and " not in sheet:
@@ -634,6 +649,7 @@ def _outcome_row(outcome):
         "sheet_row_id": outcome.sheet_row_id,
         "suggest_job_card": outcome.suggest_job_card,
         "suggest_vehicle": outcome.suggest_vehicle,
+        "allow_bulk_write": bool(outcome.allow_bulk_write),
     }
 
 
@@ -650,6 +666,12 @@ def _voucher_row(row):
         "vas": row.vas,
         "items": row.items,
         "note": row.note,
+        "voucher_type": row.voucher_type,
+        "job_card_row": row.job_card_row,
+        "total": row.total,
+        "ledgers": row.ledgers,
+        "status": row.status,
+        "read_at": row.read_at,
     }
 
 
@@ -693,6 +715,7 @@ def _outcome_from_dict(data):
         sheet_row_id=_sheet_row_id(data.get("sheet_row_id")),
         suggest_job_card=str(data.get("suggest_job_card") or ""),
         suggest_vehicle=str(data.get("suggest_vehicle") or ""),
+        allow_bulk_write=bool(data.get("allow_bulk_write")),
     )
 
 
@@ -710,6 +733,12 @@ def _voucher_from_dict(data):
         items=str(data.get("items") or ""),
         has_job_card=bool(data.get("has_job_card", True)),
         note=str(data.get("note") or ""),
+        voucher_type=str(data.get("voucher_type") or ""),
+        job_card_row=str(data.get("job_card_row") or ""),
+        total=str(data.get("total") or ""),
+        ledgers=str(data.get("ledgers") or ""),
+        status=str(data.get("status") or ""),
+        read_at=str(data.get("read_at") or ""),
     )
 
 

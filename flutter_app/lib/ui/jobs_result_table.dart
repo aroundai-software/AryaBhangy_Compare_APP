@@ -54,10 +54,10 @@ class JobsResultTable extends StatefulWidget {
   // Sticky identity columns (marked in the tracksheet UI).
   static const double colIndex = 40;
   static const double colJc = 72;
-  static const double colDate = 112;
+  static const double colDate = 124;
   static const double colReg = 110;
   static const double stickyColsWidth =
-      colIndex + colJc + colDate + colReg; // 334
+      colIndex + colJc + colDate + colReg;
   static const double stickyPadLeft = 12;
   static const double stickyPadRight = 8;
   static const double stickyPaneWidth =
@@ -423,9 +423,9 @@ class _DateCell extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (jc.isNotEmpty) _DateLine('JC date', jc),
+        if (jc.isNotEmpty) _DateLine('Job card date', jc),
         if (jc.isNotEmpty && bill.isNotEmpty) const SizedBox(height: 4),
-        if (bill.isNotEmpty) _DateLine('Bill date', bill),
+        if (bill.isNotEmpty) _DateLine('Tally bill date', bill),
       ],
     );
   }
@@ -444,6 +444,8 @@ class _DateLine extends StatelessWidget {
       children: [
         Text(
           label,
+          maxLines: 1,
+          softWrap: false,
           style: const TextStyle(color: tsMuted, fontSize: 10, height: 1.1),
         ),
         Text(value, style: const TextStyle(color: tsInk, fontSize: 12, height: 1.15)),
@@ -456,8 +458,8 @@ String _dateCopyText(OutcomeRow row) {
   final jc = row.sheetWhen.trim();
   final bill = row.tallyWhen.trim();
   final lines = <String>[
-    if (jc.isNotEmpty) 'JC date $jc',
-    if (bill.isNotEmpty) 'Bill date $bill',
+    if (jc.isNotEmpty) 'Job card date $jc',
+    if (bill.isNotEmpty) 'Tally bill date $bill',
   ];
   if (lines.isEmpty) {
     return row.when;

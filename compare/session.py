@@ -59,9 +59,35 @@ def merge_tracksheet_for_tally_jcs(track_records, tally_records, branch, fetch_b
     return merged
 
 
+def branch_guard(selected, company_name, branches):
+    """Stop when the open Tally company is not the branch selected on screen.
+
+    Returns (message, branch). An empty message means the compare can continue,
+    and branch is the one named in the company.
+    """
+    found = company_branch(company_name, branches)
+    chosen = (selected or "").strip() or ALL_BRANCHES
+    company = (company_name or "").strip() or "the open company"
+    if not found:
+        tally = company
+    elif chosen != ALL_BRANCHES and chosen.lower() != found.lower():
+        tally = found
+    else:
+        return "", found
+    return (
+        "Branch and Company opened in tally differ\n"
+        f"Tally : {tally}\n"
+        f"App : {chosen}\n"
+        "choose the correct company or branch"
+    ), ""
+
+
 def company_branch(company_name, branches):
-    """The tracksheet branch named in the open Tally company."""
-    folded = (company_name or "").lower()
+    """The tracksheet branch named in the open Tally company.
+
+    Tally spells Angamaly with two L's. The Tracksheet spells it with one.
+    """
+    folded = (company_name or "").lower().replace("angamally", "angamaly")
     matches = [name for name in branches if name and name.lower() in folded]
     if not matches:
         return ""

@@ -35,7 +35,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: AppShell(controller: controller)));
     await tester.pump();
 
-    expect(find.text('Job Cards compare').hitTestable(), findsOneWidget);
+    expect(find.text('Run compare').hitTestable(), findsOneWidget);
     expect(find.text('Compare history').hitTestable(), findsNothing);
 
     await tester.tap(_tab('History'));
@@ -44,12 +44,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 170));
 
     expect(_slideOf(tester, 'Compare history').translation.dx, greaterThan(0));
-    expect(_slideOf(tester, 'Job Cards compare').translation.dx, lessThan(0));
+    expect(_slideOf(tester, 'Run compare').translation.dx, lessThan(0));
 
     await tester.pump(const Duration(milliseconds: 400));
     expect(_slideOf(tester, 'Compare history').translation.dx, 0);
     expect(find.text('Compare history').hitTestable(), findsOneWidget);
-    expect(find.text('Job Cards compare').hitTestable(), findsNothing);
+    expect(find.text('Run compare').hitTestable(), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.tap(_tab('Settings'));
