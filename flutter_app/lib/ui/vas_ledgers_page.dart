@@ -16,16 +16,19 @@ class VasLedgersPage extends StatefulWidget {
 
 class _VasLedgersPageState extends State<VasLedgersPage> {
   late final TextEditingController _search;
+  late final ScrollController _tableScroll;
 
   @override
   void initState() {
     super.initState();
     _search = TextEditingController();
+    _tableScroll = ScrollController();
   }
 
   @override
   void dispose() {
     _search.dispose();
+    _tableScroll.dispose();
     super.dispose();
   }
 
@@ -36,6 +39,7 @@ class _VasLedgersPageState extends State<VasLedgersPage> {
       animation: controller,
       builder: (context, _) {
         final note = controller.vasLedgerNote.trim();
+        final noteIsError = note.isNotEmpty && _vasNoteIsError(note);
         final busy = controller.loadingVasLedgers;
         final query = _search.text.trim().toLowerCase();
         final rows = controller.vasLedgers.where((row) {
@@ -84,6 +88,13 @@ class _VasLedgersPageState extends State<VasLedgersPage> {
                       ),
                     ),
                     const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : () => controller.loadVasLedgers(force: true),
+                      style: glassLook(foreground: tsGreen),
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Refresh'),
+                    ),
+                    const SizedBox(width: 10),
                     _AddLedgerButton(
                       onPressed: busy ? null : () => _edit(context, controller, null),
                     ),
@@ -100,7 +111,11 @@ class _VasLedgersPageState extends State<VasLedgersPage> {
                   const SizedBox(height: 10),
                   Text(
                     note,
-                    style: const TextStyle(color: tsRed, fontWeight: FontWeight.w600, height: 1.4),
+                    style: TextStyle(
+                      color: noteIsError ? tsRed : tsMuted,
+                      fontWeight: noteIsError ? FontWeight.w600 : FontWeight.w400,
+                      height: 1.4,
+                    ),
                   ),
                 ],
                 const SizedBox(height: 14),
@@ -124,13 +139,21 @@ class _VasLedgersPageState extends State<VasLedgersPage> {
                                         filtered: controller.vasLedgers.isNotEmpty,
                                         onAdd: busy ? null : () => _edit(context, controller, null),
                                       )
-                                    : ListView.builder(
-                                        itemCount: rows.length,
-                                        itemBuilder: (context, index) => _LedgerLine(
-                                          controller: controller,
-                                          row: rows[index],
-                                          number: index + 1,
-                                          shaded: index.isOdd,
+                                    : Scrollbar(
+                                        controller: _tableScroll,
+                                        thumbVisibility: true,
+                                        child: ListView.builder(
+                                          controller: _tableScroll,
+                                          physics: const BouncingScrollPhysics(
+                                            parent: AlwaysScrollableScrollPhysics(),
+                                          ),
+                                          itemCount: rows.length,
+                                          itemBuilder: (context, index) => _LedgerLine(
+                                            controller: controller,
+                                            row: rows[index],
+                                            number: index + 1,
+                                            shaded: index.isOdd,
+                                          ),
                                         ),
                                       ),
                           ),
@@ -355,10 +378,22 @@ String vasUpdatedLabel(String raw) {
   if (parsed == null) {
     return '';
   }
+  // Supabase may send UTC. Show the time on this PC (India).
   return DateFormat('d MMM yyyy, h:mm a')
-      .format(parsed)
+      .format(parsed.toLocal())
       .replaceAll('AM', 'am')
       .replaceAll('PM', 'pm');
+}
+
+bool _vasNoteIsError(String note) {
+  const info = <String>{
+    'This change is saved here for now. It will go to every branch when the connection is back.',
+    'Some changes are still only here. They will go to every branch when the connection is back.',
+    'The shared list is not connected here.',
+    'Removed here for now.',
+    'Showing the last downloaded list. The shared list could not be reached.',
+  };
+  return !info.contains(note.trim());
 }
 
 Future<void> _edit(
@@ -533,13 +568,15 @@ Future<void> _remove(
   CompareController controller,
   VasLedgerRow row,
 ) async {
+  final localOnly = row.id.startsWith('local-');
+  final message = localOnly
+      ? 'Remove ${row.ledgerName}? It is only saved here so far and has not gone to every branch yet.'
+      : 'Remove ${row.ledgerName} from the shared list? Bills with that ledger will no longer map to a VAS.';
   final remove = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Remove ledger'),
-      content: Text(
-        'Remove ${row.ledgerName} from the shared list? Bills with that ledger will no longer map to a VAS.',
-      ),
+      content: Text(message),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),

@@ -9,9 +9,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: Scaffold(body: SettingsPage(controller: controller))),
     );
-    expect(find.text('Version 3.0.2'), findsOneWidget);
+    expect(find.text('Version 3.0.3'), findsOneWidget);
     expect(find.text('aroundai'), findsOneWidget);
-    final version = tester.widget<Text>(find.text('Version 3.0.2'));
+    final version = tester.widget<Text>(find.text('Version 3.0.3'));
     final mark = tester.widget<Text>(find.text('aroundai'));
     expect(version.style?.fontWeight, FontWeight.w700);
     expect(mark.style?.fontWeight, FontWeight.w400);

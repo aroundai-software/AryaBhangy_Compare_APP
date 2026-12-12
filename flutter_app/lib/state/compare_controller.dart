@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
@@ -197,7 +199,11 @@ class CompareController extends ChangeNotifier {
   List<VasLedgerRow> vasLedgers = const [];
   final Map<String, _VasSave> _vasSaves = {};
   final Map<String, VasLedgerRow> _vasRemoves = {};
+  final Set<String> _vasRemoveInFlight = {};
   int _vasClientSeq = 0;
+  Timer? _vasLoadTimer;
+  DateTime? _vasLastRemoteLoad;
+  static const _vasFreshFor = Duration(minutes: 2);
   List<String> vasLedgerWords = const [];
   String vasLedgerNote = '';
   Set<String> draftVoucherTypes = {};
@@ -297,6 +303,7 @@ class CompareController extends ChangeNotifier {
   }
 
   Future<void> disposeBridge() async {
+    _clearVasLoadTimer();
     await _bridge.stop();
   }
 
@@ -638,12 +645,40 @@ class CompareController extends ChangeNotifier {
     return runCompare();
   }
 
-  void loadVasLedgers() {
-    if (!vasLedgersReady) {
+  void loadVasLedgers({bool force = false}) {
+    if (!force &&
+        vasLedgersReady &&
+        _vasLastRemoteLoad != null &&
+        DateTime.now().difference(_vasLastRemoteLoad!) < _vasFreshFor) {
+      return;
+    }
+    // First open and Refresh both show busy; quiet background skips stay quiet.
+    if (!vasLedgersReady || force) {
       loadingVasLedgers = true;
+      _vasLoadTimer?.cancel();
+      _vasLoadTimer = Timer(const Duration(seconds: 8), _onVasLoadTimedOut);
       notifyListeners();
     }
     _bridge.send(const {'cmd': 'vas_ledgers.load', 'action': 'list'});
+  }
+
+  void _onVasLoadTimedOut() {
+    _vasLoadTimer = null;
+    if (!loadingVasLedgers && vasLedgersReady) {
+      return;
+    }
+    loadingVasLedgers = false;
+    vasLedgersReady = true;
+    if (vasLedgerNote.trim().isEmpty) {
+      vasLedgerNote =
+          'Showing the last downloaded list. The shared list could not be reached.';
+    }
+    notifyListeners();
+  }
+
+  void _clearVasLoadTimer() {
+    _vasLoadTimer?.cancel();
+    _vasLoadTimer = null;
   }
 
   /// Empty text or a ledger already on the list. Null when Save can go ahead.
@@ -682,6 +717,10 @@ class CompareController extends ChangeNotifier {
     final word = _cleanVasText(vasName);
     final clientId = id.isEmpty ? _newVasClientId() : id;
     final folded = _foldVas(name);
+    _vasRemoves.removeWhere(
+      (key, row) => key == id || key == clientId || _foldVas(row.ledgerName) == folded,
+    );
+    _vasRemoveInFlight.removeWhere((key) => !_vasRemoves.containsKey(key));
     final existing = _vasSaves[clientId];
     if (existing != null && existing.inFlight) {
       existing.ledgerName = name;
@@ -699,7 +738,7 @@ class CompareController extends ChangeNotifier {
             clientId: clientId,
             ledgerName: name,
             vasName: word,
-            updatedAt: DateTime.now().toIso8601String(),
+            updatedAt: DateTime.now().toLocal().toIso8601String(),
             previous: previous,
           );
       save.ledgerName = name;
@@ -816,6 +855,9 @@ class CompareController extends ChangeNotifier {
       _vasSaves.remove(id);
     }
     _vasRemoves[id] = row;
+    if (save == null || !save.inFlight) {
+      _vasRemoveInFlight.add(id);
+    }
     vasLedgerNote = '';
     vasLedgers = _withPending([
       for (final item in vasLedgers)
@@ -831,6 +873,22 @@ class CompareController extends ChangeNotifier {
       'id': id,
       'client_id': id,
     });
+  }
+
+  void _pruneVasRemoves(List<VasLedgerRow> rows, String source) {
+    if (source != 'remote') {
+      return;
+    }
+    final ids = {for (final row in rows) row.id};
+    final names = {for (final row in rows) _foldVas(row.ledgerName)};
+    _vasRemoves.removeWhere((id, row) {
+      if (_vasRemoveInFlight.contains(id)) {
+        return false;
+      }
+      final stillThere = ids.contains(id) || names.contains(_foldVas(row.ledgerName));
+      return !stillThere;
+    });
+    _vasRemoveInFlight.removeWhere((id) => !_vasRemoves.containsKey(id));
   }
 
   List<VasLedgerRow> _vasRows(Object? raw) {
@@ -1239,20 +1297,27 @@ class CompareController extends ChangeNotifier {
         _acceptSaveSite(event['save_site'] == true);
         break;
       case 'vas_ledgers.loaded':
+        _clearVasLoadTimer();
         loadingVasLedgers = false;
         vasLedgersReady = true;
         final note = (event['note'] ?? '').toString();
         final clientId = (event['client_id'] ?? '').toString();
+        final source = (event['source'] ?? '').toString();
+        if (source == 'remote') {
+          _vasLastRemoteLoad = DateTime.now();
+        }
         var rows = _vasRows(event['rows']);
         final save = clientId.isEmpty ? null : _vasSaves[clientId];
         if (save != null && save.cancel) {
           _vasSaves.remove(clientId);
           if (_vasSaveRejected(note)) {
             _vasRemoves.remove(clientId);
+            _vasRemoveInFlight.remove(clientId);
             vasLedgerNote = note;
           } else {
             final serverId = _serverVasId(rows, save.sentLedger) ?? clientId;
             final removed = _vasRemoves.remove(clientId);
+            _vasRemoveInFlight.remove(clientId);
             if (removed != null) {
               _vasRemoves[serverId] = VasLedgerRow(
                 id: serverId,
@@ -1260,6 +1325,7 @@ class CompareController extends ChangeNotifier {
                 vasName: removed.vasName,
                 updatedAt: removed.updatedAt,
               );
+              _vasRemoveInFlight.add(serverId);
             }
             _bridge.send({
               'cmd': 'vas_ledgers.load',
@@ -1268,17 +1334,22 @@ class CompareController extends ChangeNotifier {
               'client_id': serverId,
             });
           }
-        } else if (_vasRemoves.containsKey(clientId)) {
-          final removed = _vasRemoves.remove(clientId);
+        } else if (clientId.isNotEmpty && _vasRemoves.containsKey(clientId)) {
           if (_vasSaveRejected(note)) {
+            final removed = _vasRemoves.remove(clientId);
+            _vasRemoveInFlight.remove(clientId);
             if (removed != null && !rows.any((row) => row.id == removed.id)) {
               rows = [...rows, removed];
             }
             vasLedgerNote = note;
           } else {
+            // Keep a tombstone so a late saved-copy list cannot flash the row back.
+            _vasRemoveInFlight.remove(clientId);
+            final hidden = _foldVas(_vasRemoves[clientId]?.ledgerName ?? '');
             rows = [
               for (final row in rows)
-                if (row.id != clientId) row,
+                if (row.id != clientId && (hidden.isEmpty || _foldVas(row.ledgerName) != hidden))
+                  row,
             ];
             if (note.isNotEmpty) {
               vasLedgerNote = note;
@@ -1312,6 +1383,7 @@ class CompareController extends ChangeNotifier {
         } else if (clientId.isNotEmpty || note.isNotEmpty) {
           vasLedgerNote = note;
         }
+        _pruneVasRemoves(rows, source);
         vasLedgers = _withPending(rows);
         final words = _textList(event['words']);
         if (words.isNotEmpty) {
