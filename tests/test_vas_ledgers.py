@@ -3,8 +3,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compare.money import vas_word_for_ledger
-from compare.vas_ledgers import VasLedgerStore, fold_ledger_name
+from compare.money import use_vas_ledgers, vas_word_for_ledger
+from compare.vas_ledgers import (
+    DEFAULT_VAS_LEDGERS,
+    LedgerOffline,
+    VasLedgerStore,
+    fold_ledger_name,
+)
 
 
 class FoldTests(unittest.TestCase):
@@ -21,13 +26,23 @@ class StoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+        use_vas_ledgers(None)
 
     def transport(self, method, path, body):
         self.calls.append((method, path, body))
         if method == "GET":
             return 200, list(self.rows)
         if method == "POST" and path == "/vas_ledgers":
-            row = {"id": "server-1", "ledger_name": body["ledger_name"], "vas_name": body["vas_name"]}
+            folded = fold_ledger_name(body["ledger_name"])
+            for row in self.rows:
+                if fold_ledger_name(row.get("ledger_name")) == folded:
+                    return 409, {"message": "duplicate"}
+            row = {
+                "id": f"server-{len(self.rows) + 1}",
+                "ledger_name": body["ledger_name"],
+                "vas_name": body["vas_name"],
+                "updated_at": "2026-12-12T10:00:00",
+            }
             self.rows.append(row)
             return 201, [row]
         if method == "POST" and path == "/vas_ledger_changes":
@@ -51,29 +66,62 @@ class StoreTests(unittest.TestCase):
         )
 
     def test_save_writes_the_ledger_and_a_history_row(self):
-        result = self.store().save_ledger("CHAIN LUBRICATION", "Chain Lube")
+        result = self.store().save_ledger("CHAIN LUBRICATION (VAS)", "Chain Lube")
         self.assertEqual(result["source"], "remote")
-        self.assertEqual(result["rows"][0]["ledger_name"], "CHAIN LUBRICATION")
+        self.assertEqual(result["rows"][0]["ledger_name"], "CHAIN LUBRICATION (VAS)")
         history = next(call for call in self.calls if call[1] == "/vas_ledger_changes")
         self.assertEqual(history[0], "POST")
         self.assertEqual(history[2]["computer_name"], "ALUVA-PC2")
         self.assertEqual(history[2]["action"], "added")
         self.assertNotIn("date", history[2])
-        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8"))["rows"][0]["id"], "server-1")
+        cached = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertEqual(cached["rows"][0]["id"], "server-1")
+        self.assertTrue(cached["downloaded_at"])
         self.assertEqual([call for call in self.calls if call[0] == "GET"], [])
+
+    def test_history_failure_does_not_requeue_a_saved_ledger(self):
+        def transport(method, path, body):
+            self.calls.append((method, path, body))
+            if method == "POST" and path == "/vas_ledgers":
+                row = {
+                    "id": "server-1",
+                    "ledger_name": body["ledger_name"],
+                    "vas_name": body["vas_name"],
+                    "updated_at": "2026-12-12T10:00:00",
+                }
+                self.rows.append(row)
+                return 201, [row]
+            if method == "POST" and path == "/vas_ledger_changes":
+                raise LedgerOffline("history down")
+            return 500, {"message": "unexpected"}
+
+        store = VasLedgerStore(
+            url="https://example.supabase.co",
+            key="test-key",
+            transport=transport,
+            cache_file=self.cache,
+            computer_name="ALUVA-PC2",
+        )
+        result = store.save_ledger("AMC", "AMC")
+        self.assertEqual(result["source"], "remote")
+        self.assertEqual(result["rows"][0]["ledger_name"], "AMC")
+        cached = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertEqual(cached["pending"], [])
+        self.assertEqual(cached["rows"][0]["id"], "server-1")
+        self.assertEqual(len(self.rows), 1)
 
     def test_same_ledger_is_refused(self):
         store = self.store()
-        store.save_ledger("CHAIN LUBE", "Chain Lube")
+        store.save_ledger("CHAIN LUBRICATION (VAS)", "Chain Lube")
         before = len(self.calls)
-        result = store.save_ledger("chain   lube", "Teflon")
+        result = store.save_ledger("chain   lubrication (vas)", "Teflon")
         self.assertEqual(len(self.calls), before)
         self.assertEqual(result["note"], "That ledger is already on the list.")
         self.assertEqual(len(self.rows), 1)
 
     def test_offline_save_stays_on_this_pc(self):
         def down(method, path, body):
-            raise __import__("compare.vas_ledgers", fromlist=["LedgerOffline"]).LedgerOffline("down")
+            raise LedgerOffline("down")
 
         store = VasLedgerStore(
             url="https://example.supabase.co",
@@ -82,14 +130,74 @@ class StoreTests(unittest.TestCase):
             cache_file=self.cache,
             computer_name="ALUVA-PC2",
         )
-        result = store.save_ledger("TEFLON COATING", "Teflon")
+        result = store.save_ledger("TEFLON COATING (VAS)", "Teflon")
         self.assertEqual(result["source"], "copy")
-        self.assertIn("on this PC", result["note"])
-        self.assertEqual(result["rows"][0]["ledger_name"], "TEFLON COATING")
+        self.assertIn("saved here for now", result["note"])
+        self.assertEqual(result["rows"][0]["ledger_name"], "TEFLON COATING (VAS)")
+        self.assertTrue(result["rows"][0]["updated_at"])
+        cached = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertTrue(cached["pending"][0].get("updated_at"))
+
+    def test_flush_writes_pending_rows_into_the_pc_copy(self):
+        def down(method, path, body):
+            raise LedgerOffline("down")
+
+        offline = VasLedgerStore(
+            url="https://example.supabase.co",
+            key="test-key",
+            transport=down,
+            cache_file=self.cache,
+            computer_name="ALUVA-PC2",
+        )
+        offline.save_ledger("AMC", "AMC")
+        offline.save_ledger("CHAIN LUBRICATION (VAS)", "Chain Lube")
+        cached = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertEqual(len(cached["pending"]), 2)
+        self.assertEqual(cached["rows"], [])
+
+        result = self.store().save_ledger("TEFLON COATING (VAS)", "Teflon")
+        self.assertEqual(result["source"], "remote")
+        cached = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertEqual(cached["pending"], [])
+        names = {row["ledger_name"] for row in cached["rows"]}
+        self.assertEqual(names, {"AMC", "CHAIN LUBRICATION (VAS)", "TEFLON COATING (VAS)"})
+        self.assertEqual({row["id"] for row in cached["rows"]}, {"server-1", "server-2", "server-3"})
+
+    def test_duplicate_pending_add_is_dropped_on_flush(self):
+        def down(method, path, body):
+            raise LedgerOffline("down")
+
+        offline = VasLedgerStore(
+            url="https://example.supabase.co",
+            key="test-key",
+            transport=down,
+            cache_file=self.cache,
+            computer_name="ALUVA-PC2",
+        )
+        offline.save_ledger("AMC", "AMC")
+        offline.save_ledger("TEFLON COATING (VAS)", "Teflon")
+        # Another PC already saved AMC on the shared list.
+        self.rows = [
+            {
+                "id": "server-amc",
+                "ledger_name": "AMC",
+                "vas_name": "AMC",
+                "updated_at": "2026-12-12T09:00:00",
+            }
+        ]
+        result = self.store().list_ledgers()
+        self.assertEqual(result["source"], "remote")
+        self.assertEqual(result["note"], "")
+        names = [row["ledger_name"] for row in result["rows"]]
+        self.assertEqual(names.count("AMC"), 1)
+        self.assertIn("TEFLON COATING (VAS)", names)
+        cached = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertEqual(cached["pending"], [])
+        self.assertEqual(names.count("AMC"), 1)
 
     def test_remove_does_not_download_the_list_first(self):
         store = self.store()
-        store.save_ledger("CHAIN LUBE", "Chain Lube")
+        store.save_ledger("CHAIN LUBRICATION (VAS)", "Chain Lube")
         self.calls.clear()
         result = store.remove_ledger("server-1", "server-1")
         self.assertEqual([call[0] for call in self.calls], ["DELETE", "POST"])
@@ -146,5 +254,35 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(payload["client_id"], "local-1")
         self.assertEqual(payload["source"], "copy")
 
-    def test_program_names_still_map(self):
-        self.assertEqual(vas_word_for_ledger("CHAIN LUBRICATION"), "Chain Lube")
+    def test_seed_defaults_still_map(self):
+        use_vas_ledgers(DEFAULT_VAS_LEDGERS)
+        self.assertEqual(vas_word_for_ledger("CHAIN LUBRICATION (VAS)"), "Chain Lube")
+
+    def test_empty_shared_list_is_seeded_with_history(self):
+        store = self.store()
+        self.assertEqual(self.rows, [])
+        result = store.ensure_seeded()
+        self.assertEqual(result["source"], "remote")
+        self.assertEqual(len(self.rows), len(DEFAULT_VAS_LEDGERS))
+        history = [call for call in self.calls if call[1] == "/vas_ledger_changes"]
+        self.assertEqual(len(history), len(DEFAULT_VAS_LEDGERS))
+        self.assertTrue(all(call[2]["action"] == "added" for call in history))
+        self.assertEqual(vas_word_for_ledger("CHAIN LUBRICATION (VAS)"), "Chain Lube")
+        self.assertIn("Chain Lube", result["words"])
+
+    def test_seed_skips_when_shared_list_has_rows(self):
+        self.rows = [
+            {
+                "id": "server-1",
+                "ledger_name": "CUSTOM LEDGER",
+                "vas_name": "Custom",
+                "updated_at": "2026-12-12T10:00:00",
+            }
+        ]
+        result = self.store().ensure_seeded()
+        self.assertEqual(len(self.rows), 1)
+        self.assertEqual(result["rows"][0]["ledger_name"], "CUSTOM LEDGER")
+        self.assertEqual(vas_word_for_ledger("CUSTOM LEDGER"), "Custom")
+        self.assertIsNone(vas_word_for_ledger("CHAIN LUBRICATION (VAS)"))
+        history = [call for call in self.calls if call[1] == "/vas_ledger_changes"]
+        self.assertEqual(history, [])

@@ -178,4 +178,25 @@ void main() {
     expect(bridge.sent, hasLength(1));
     expect(bridge.sent.single['action'], 'list');
   });
+
+  test('forced refresh shows a short updated note then clears it', () {
+    fakeAsync((async) {
+      controller.loadVasLedgers(force: true);
+      expect(controller.loadingVasLedgers, isTrue);
+
+      bridge.emit({
+        'event': 'vas_ledgers.loaded',
+        'rows': <Map<String, dynamic>>[],
+        'words': <String>[],
+        'source': 'remote',
+        'note': '',
+      });
+
+      expect(controller.loadingVasLedgers, isFalse);
+      expect(controller.vasLedgerNote, CompareController.vasListUpdatedNote);
+
+      async.elapse(const Duration(seconds: 3));
+      expect(controller.vasLedgerNote, isEmpty);
+    });
+  });
 }

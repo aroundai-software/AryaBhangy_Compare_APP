@@ -16,6 +16,8 @@ from compare.money import (
     track_bill_total,
     vas_extra,
     vas_missing,
+    apply_claim_parts_bucket,
+    voucher_customer_and_ledgers,
 )
 from compare.records import Record
 from datetime import date
@@ -25,7 +27,7 @@ class MoneyTests(unittest.TestCase):
     def test_labour_spares_from_gst_ledgers(self):
         items = "ENGINE OIL 1, CONSUMABLES CON-01"
         ledgers = (
-            "SANEESH - KL 41W 6899, SERVICE-GST, CHAIN LUBRICATION, "
+            "SANEESH - KL 41W 6899, SERVICE-GST, CHAIN LUBRICATION (VAS), "
             "Output-SGST 9%, Output-CGST 9%, Output-SGST 9%-Labour, Output-CGST 9%-Labour, Adjust A/C"
         )
         ledamts = "1553.43, 1096.47, 220.00, 98.67, 98.67, 19.80, 19.80, 0.02"
@@ -150,8 +152,60 @@ class MoneyTests(unittest.TestCase):
         self.assertFalse(money_matches("259", "262"))
 
     def test_vas_add_and_extra(self):
-        self.assertEqual(vas_missing("Chain Lube", "CHAIN LUBRICATION, RSA"), ["RSA"])
-        self.assertEqual(vas_extra("Chain Lube, RSA", "CHAIN LUBRICATION"), ["RSA"])
+        self.assertEqual(vas_missing("Chain Lube", "CHAIN LUBRICATION (VAS), RSA"), ["RSA"])
+        self.assertEqual(vas_extra("Chain Lube, RSA", "CHAIN LUBRICATION (VAS)"), ["RSA"])
+
+    def test_voucher_customer_and_ledgers_for_excel(self):
+        customer, ledgers = voucher_customer_and_ledgers(
+            "YADHU - KL 24U 3793, AMC(SERVICE), CGST, SGST, ROUNDOFF"
+        )
+        self.assertEqual(customer, "YADHU - KL 24U 3793")
+        self.assertEqual(ledgers, "AMC(SERVICE)")
+        customer, ledgers = voucher_customer_and_ledgers(
+            "SHAJI SUNDAR-KL 41V 9153, TEFLON COATING (VAS), Output-CGST 9%, "
+            "Output-SGST 9%, Adjust A/C"
+        )
+        self.assertEqual(customer, "SHAJI SUNDAR-KL 41V 9153")
+        self.assertEqual(ledgers, "TEFLON COATING (VAS)")
+        customer, ledgers = voucher_customer_and_ledgers(
+            "ARUN - KL 07DK 6784, SERVICE-GST, LABOUR CHARGE, "
+            "Output-SGST 9%, Output-CGST 9%"
+        )
+        self.assertEqual(customer, "ARUN - KL 07DK 6784")
+        self.assertEqual(ledgers, "LABOUR CHARGE")
+        self.assertNotIn("SERVICE-GST", ledgers)
+        customer, ledgers = voucher_customer_and_ledgers(
+            "UNIVERSAL SOMPO, GST-SALES-PARTS, Output-SGST 9%, Output-CGST 9%"
+        )
+        self.assertNotIn("GST-SALES-PARTS", ledgers)
+
+    def test_gst_sales_parts_is_spares_not_labour(self):
+        parts = ledger_fill_parts(
+            "UNIVERSAL SOMPO, GST-SALES-PARTS, Output-SGST 9%, Output-CGST 9%",
+            "12253, 10383.87, 934.565, 934.565",
+            party_name="UNIVERSAL SOMPO",
+        )
+        self.assertEqual(parts["spares"], 10383.87)
+        self.assertEqual(parts["labour"], 0.0)
+        self.assertEqual(parts["total"], 12253)
+
+    def test_claim_parts_bucket_moves_unknown_charge_to_spares(self):
+        parts = {
+            "labour": 5000.0,
+            "spares": 0.0,
+            "total": 5900.0,
+            "gst": 900.0,
+            "vas": [],
+            "vas_amounts": {},
+            "unknown": [],
+            "unreadable": False,
+        }
+        moved = apply_claim_parts_bucket(parts, "INSURER, PARTS CHARGE, CGST, SGST")
+        self.assertEqual(moved["spares"], 5000.0)
+        self.assertEqual(moved["labour"], 0.0)
+        kept = apply_claim_parts_bucket(parts, "INSURER, LABOUR CHARGES, CGST, SGST")
+        self.assertEqual(kept["labour"], 5000.0)
+        self.assertEqual(kept["spares"], 0.0)
 
     def test_vas_from_ledgers_only_not_stock_items(self):
         """Spare names with VAS-like words must stay in ITEMS, not VAS."""
@@ -282,14 +336,14 @@ class MoneyTests(unittest.TestCase):
     def test_semicolon_in_party_name_keeps_chain_lubrication(self):
         """Bill 6004: party ledger is ``KL; 42Z 3312``, then the other ledgers."""
         ledgers = (
-            "MANAGING PARTNER - KL; 42Z 3312, SERVICE-GST, CHAIN LUBRICATION, "
+            "MANAGING PARTNER - KL; 42Z 3312, SERVICE-GST, CHAIN LUBRICATION (VAS), "
             "Output-SGST 9%, Output-CGST 9%, Output-SGST 9%-Labour, "
             "Output-CGST 9%-Labour, Adjust A/C"
         )
         ledamts = "1,469.83, 1,045.62, 200.00, 94.10, 94.10, 18.00, 18.00, 0.01"
         names = split_name_list(ledgers)
         self.assertEqual(names[0], "MANAGING PARTNER - KL; 42Z 3312")
-        self.assertIn("CHAIN LUBRICATION", names)
+        self.assertIn("CHAIN LUBRICATION (VAS)", names)
         self.assertEqual(len(names), 8)
         parts = ledger_fill_parts(ledgers, ledamts, party_name="MANAGING PARTNER")
         self.assertEqual(parts["labour"], 200.0)
@@ -299,7 +353,7 @@ class MoneyTests(unittest.TestCase):
         stored = (
             "MANAGING PARTNER - KL; 42Z 3312\n"
             "SERVICE-GST\n"
-            "CHAIN LUBRICATION"
+            "CHAIN LUBRICATION (VAS)"
         )
         self.assertEqual(split_name_list(stored)[0], "MANAGING PARTNER - KL; 42Z 3312")
         self.assertEqual(split_name_list("Paid Service; RSA"), ["Paid Service", "RSA"])
@@ -307,7 +361,7 @@ class MoneyTests(unittest.TestCase):
     def test_classify_includes_grand_total(self):
         items = "CABLE A, CABLE B, BULB"
         ledgers = (
-            "ARUN AC KL32Q5712, SERVICE-GST, LABOUR CHARGE, CHAIN LUBRICATION, "
+            "ARUN AC KL32Q5712, SERVICE-GST, LABOUR CHARGE, CHAIN LUBRICATION (VAS), "
             "Output-SGST 9%, Output-CGST 9%, Output-SGST 9%-Labour, Output-CGST 9%-Labour, Adjust A/C"
         )
         ledamts = "1413.48, 422.87, 555.00, 220.00, 38.06, 38.06, 69.75, 69.75, 0.01"
@@ -320,7 +374,7 @@ class MoneyTests(unittest.TestCase):
     def test_classify_with_thousand_commas_in_ledamts(self):
         items = "CABLE A, CABLE B, BULB"
         ledgers = (
-            "ARUN AC KL32Q5712, SERVICE-GST, LABOUR CHARGE, CHAIN LUBRICATION, "
+            "ARUN AC KL32Q5712, SERVICE-GST, LABOUR CHARGE, CHAIN LUBRICATION (VAS), "
             "Output-SGST 9%, Output-CGST 9%, Output-SGST 9%-Labour, Output-CGST 9%-Labour, Adjust A/C"
         )
         # Real Tally FullList often includes thousand separators — must not break pairing.
@@ -338,7 +392,7 @@ class MoneyTests(unittest.TestCase):
 
     def test_service_bill_pretax_labour_and_vas_name(self):
         parts = ledger_fill_parts(
-            "SULAIMAN - KL 41R 4406, ANTI RUST COATING, DISCOUNT ON LABOUR, CGST, SGST, ROUNDOFF",
+            "SULAIMAN - KL 41R 4406, ANTI RUST COATING (VAS), DISCOUNT ON LABOUR, CGST, SGST, ROUNDOFF",
             "722, 680, -68, 55, 55, -0.10",
             service_bill=True,
         )
@@ -368,7 +422,7 @@ class MoneyTests(unittest.TestCase):
 
     def test_a_positive_discount_still_reduces_labour(self):
         parts = ledger_fill_parts(
-            "SANOJ - KL 41W 1466, TEFLON COATING, DISCOUNT ON LABOUR, AMC(SERVICE), CGST, SGST, ROUNDOFF",
+            "SANOJ - KL 41W 1466, TEFLON COATING (VAS), DISCOUNT ON LABOUR, AMC(SERVICE) (VAS), CGST, SGST, ROUNDOFF",
             "1,902.00, 680.00, 68.00, 1,000.00, 145.08, 145.08, 0.16",
         )
         self.assertEqual(parts["labour"], 1612)
@@ -412,7 +466,7 @@ class MoneyTests(unittest.TestCase):
 
     def test_tamil_nadu_service_bill_keeps_the_customer_line_out_of_labour(self):
         parts = ledger_fill_parts(
-            "KANNAN-TN 99 Q 1580, Silencer Coating, TEFLON COATING, CGST, SGST",
+            "KANNAN-TN 99 Q 1580, SILENCER COATING (VAS), TEFLON COATING (VAS), CGST, SGST",
             "1444, 700, 524.40, 109.80, 109.80",
             service_bill=True,
         )
@@ -422,7 +476,7 @@ class MoneyTests(unittest.TestCase):
 
     def test_ayana_service_ledgers(self):
         parts = ledger_fill_parts(
-            "AYANA - KL 07AB 1234, SERVICE-GST, LABOR CHARGES, AMC(SERVICE), EXTENDED WARRANTY PLUS",
+            "AYANA - KL 07AB 1234, SERVICE-GST, LABOR CHARGES, AMC(SERVICE) (VAS), EXTENDED WARRANTY PLUS(VAS)",
             "8172.56, 2609.34, 2142, 1000, 1174.58",
         )
         self.assertEqual(parts["labour"], 4316.58)
@@ -476,7 +530,7 @@ class MoneyTests(unittest.TestCase):
         self.assertEqual(hirise["vas"], [])
 
         amc = ledger_fill_parts(
-            "VINCY JUSTIN , - KL 41R 9959, AMC(SERVICE), CGST, SGST, ROUNDOFF",
+            "VINCY JUSTIN , - KL 41R 9959, AMC(SERVICE) (VAS), CGST, SGST, ROUNDOFF",
             "1,180.00, 1,000.00, 90.00, 90.00, 0.00",
         )
         self.assertFalse(amc["unreadable"])
@@ -608,33 +662,25 @@ class MoneyTests(unittest.TestCase):
 
     def test_teflon_rg_is_outside_and_plain_teflon_is_not(self):
         plain = ledger_fill_parts(
-            "RAHUL - KL 07AB 1234, TEFLON COATING",
+            "RAHUL - KL 07AB 1234, TEFLON COATING (VAS)",
             "1524, 524",
         )
         outside = ledger_fill_parts(
-            "RAHUL - KL 07AB 1234, TEFLON COATING (RG)",
+            "RAHUL - KL 07AB 1234, TEFLON COATING (VAS) - RG",
             "1524, 524",
         )
         self.assertEqual(plain["vas"], ["Teflon"])
         self.assertEqual(outside["vas"], ["Teflon (Outside)"])
 
-    def test_short_amc_and_chain_lube_names_are_the_same_words(self):
-        amc = ledger_fill_parts(
-            "JOSEPH-KL 63 G 7959, AMC, CGST, SGST, ROUNDOFF",
-            "1,180.00, 1,000.00, 90.00, 90.00, 0.00",
-            party_name="JOSEPH-KL 63 G 7959",
-        )
-        self.assertEqual(amc["labour"], 1000)
-        self.assertEqual(amc["total"], 1180)
-        self.assertEqual(amc["vas"], ["AMC"])
+    def test_amc_and_chain_lubrication_map_to_tracksheet_words(self):
         service = ledger_fill_parts(
-            "SANOJ - KL 41W 1466, AMC(SERVICE)",
+            "SANOJ - KL 41W 1466, AMC(SERVICE) (VAS)",
             "1180, 1000",
         )
         self.assertEqual(service["vas"], ["AMC"])
 
         chain = ledger_fill_parts(
-            "MAX LE KL34J9316, SERVICE-GST, CHAIN LUBE",
+            "MAX LE KL34J9316, SERVICE-GST, CHAIN LUBRICATION (VAS)",
             "1,561.17, 1,110.03, 213.00",
             party_name="MAX LE KL34J9316",
         )
@@ -642,7 +688,7 @@ class MoneyTests(unittest.TestCase):
         self.assertEqual(chain["spares"], 1110.03)
         self.assertEqual(chain["vas"], ["Chain Lube"])
         lubrication = ledger_fill_parts(
-            "SURAJ KL41T7635, CHAIN LUBRICATION",
+            "SURAJ KL41T7635, CHAIN LUBRICATION (VAS)",
             "500, 191.70",
         )
         self.assertEqual(lubrication["vas"], ["Chain Lube"])
@@ -662,7 +708,7 @@ class MoneyTests(unittest.TestCase):
 
     def test_zero_mapped_ledger_adds_no_word(self):
         parts = ledger_fill_parts(
-            "RAHUL - KL 07AB 1234, AMC(SERVICE)",
+            "RAHUL - KL 07AB 1234, AMC(SERVICE) (VAS)",
             "0, 0",
         )
         self.assertEqual(parts["vas"], [])
@@ -686,7 +732,7 @@ class MoneyTests(unittest.TestCase):
         self.assertEqual(decision["removal"], ["AMC"])
 
     def test_a_raw_ledger_name_on_the_card_is_the_same_option(self):
-        decision = decide_vas("AMC(SERVICE)", ["AMC"])
+        decision = decide_vas("AMC(SERVICE) (VAS)", ["AMC"])
         self.assertEqual(decision["proposed"], ["AMC"])
         self.assertEqual(decision["added"], [])
         self.assertFalse(decision["spelling_ok"])
@@ -702,7 +748,7 @@ class MoneyTests(unittest.TestCase):
             "Paid Service, Chain Lube",
         )
         self.assertEqual(merge_kept_vas("RSA", ""), "RSA")
-        self.assertEqual(merge_kept_vas("AMC(SERVICE)", "AMC"), "AMC(SERVICE)")
+        self.assertEqual(merge_kept_vas("AMC(SERVICE) (VAS)", "AMC"), "AMC(SERVICE) (VAS)")
         self.assertEqual(merge_kept_vas("Chain Lube, RSA", "Chain Lube"), "Chain Lube, RSA")
 
 

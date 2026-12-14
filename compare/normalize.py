@@ -165,6 +165,27 @@ def vehicle_in_narration(value) -> str:
     return vehicle_in_text(_ORDER_TOKEN.sub(" ", as_text(value)))
 
 
+_NARRATION_CUSTOMER = re.compile(
+    r"Customer\s*Name\s*:\s*(.+?)(?:,\s*(?:Jobcard|Vehicle|Reg|Model)\b|$)",
+    re.IGNORECASE,
+)
+
+
+def customer_in_narration(value) -> str:
+    """Customer name written in a Tally narration, if present.
+
+    Hirise often puts the shop name here while the party ledger keeps the
+    legal name, e.g. Customer Name : YMCA ALUVA PROJECT.
+    """
+    text = as_text(value)
+    if not text:
+        return ""
+    match = _NARRATION_CUSTOMER.search(text)
+    if not match:
+        return ""
+    return re.sub(r"\s+", " ", match.group(1)).strip(" ,;-")
+
+
 def same_customer(left, right) -> bool:
     """True when the two names share a word, once the vehicle number is removed.
 
@@ -282,6 +303,16 @@ _LEFT_OUT_SALES = {
 def is_claim_bill(value) -> bool:
     """Insurer claim for labour or parts. Not a job-card bill and not a service bill."""
     return _fold_bill_kind(value) in _CLAIM_BILLS
+
+
+def is_claim_bill_parts(value) -> bool:
+    """Insurer claim for parts / spares only."""
+    return _fold_bill_kind(value) == "CLAIM BILL PARTS"
+
+
+def is_claim_bill_labour(value) -> bool:
+    """Insurer claim for labour only."""
+    return _fold_bill_kind(value) == "CLAIM BILL LABOUR"
 
 
 def is_left_out_sale(value) -> bool:

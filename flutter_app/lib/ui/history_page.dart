@@ -621,6 +621,7 @@ class _HistoryPageState extends State<HistoryPage>
 
   Future<void> _exportDetail() async {
     final detail = _detail;
+    final runId = _selectedId;
     if (detail == null) {
       return;
     }
@@ -636,7 +637,15 @@ class _HistoryPageState extends State<HistoryPage>
     if (path == null || path.isEmpty) {
       return;
     }
-    widget.controller.saveExcelFromSnapshot(path, detail);
+    String? snapshotPath;
+    if (runId != null && runId.isNotEmpty) {
+      snapshotPath = await _store.historyFilePath(runId);
+    }
+    await widget.controller.saveExcelFromSnapshot(
+      path,
+      detail,
+      snapshotPath: snapshotPath,
+    );
   }
 
   String _fmtSaved(HistoryRunSummary item) {
@@ -1475,6 +1484,7 @@ class _DetailViewState extends State<_DetailView>
     statusRemoved,
     statusCheck,
     statusKeep,
+    statusClaimBills,
   ];
 
   final Map<String, TracksheetRowFilters> _filtersByMark = {};
@@ -1700,6 +1710,7 @@ class _DetailViewState extends State<_DetailView>
               removed: widget.detail?.removed ?? widget.previewRemoved,
               check: widget.detail?.check ?? widget.previewCheck,
               keep: widget.detail?.keep ?? widget.previewKeep,
+              claims: claimBillRows(widget.detail?.vouchers ?? const []).length,
               selected: targetMark,
               onSelect: _selectMark,
             ),
@@ -1763,6 +1774,12 @@ class _DetailViewState extends State<_DetailView>
   }
 
   Widget _markPage(String mark) {
+    if (mark == statusClaimBills) {
+      return RepaintBoundary(
+        key: _boundaryFor(mark),
+        child: ClaimBillsPanel(vouchers: widget.detail!.vouchers),
+      );
+    }
     final markRows = _rowsFor(mark);
     if (mark == statusCheck) {
       return RepaintBoundary(
@@ -1819,6 +1836,7 @@ class _DetailTabs extends StatelessWidget {
     required this.removed,
     required this.check,
     required this.keep,
+    required this.claims,
     required this.selected,
     required this.onSelect,
   });
@@ -1827,6 +1845,7 @@ class _DetailTabs extends StatelessWidget {
   final int removed;
   final int check;
   final int keep;
+  final int claims;
   final String selected;
   final ValueChanged<String> onSelect;
 
@@ -1837,6 +1856,7 @@ class _DetailTabs extends StatelessWidget {
       if (removed > 0) (statusRemoved, removed),
       (statusCheck, check),
       (statusKeep, keep),
+      (statusClaimBills, claims),
     ];
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,

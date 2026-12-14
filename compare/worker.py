@@ -62,7 +62,9 @@ from compare.tracksheet_site import (
     probe_website,
     save_blocked_reason,
     write_practice_cards,
+    write_tally_vouchers,
 )
+from compare.tally_vouchers import tally_voucher_payload
 
 WATCH_SECONDS = 3
 # Tracksheet and Tally reads refuse a span longer than this. A sync past it
@@ -225,9 +227,9 @@ class Worker:
             self._stop.wait(WATCH_SECONDS)
 
     def _refresh_vas_ledgers(self):
-        """Download the shared list. Compare still uses the names in the program."""
+        """Download the shared list (seed if empty) and point Compare at it."""
         try:
-            VasLedgerStore().list_ledgers()
+            VasLedgerStore().ensure_seeded()
         except Exception:
             traceback.print_exc(file=sys.stderr)
 
@@ -251,7 +253,7 @@ class Worker:
                 saved = store.saved_list()
                 if saved is not None:
                     self.emit({"event": "vas_ledgers.loaded", **saved})
-                payload = store.list_ledgers()
+                payload = store.ensure_seeded()
         except Exception as error:
             traceback.print_exc(file=sys.stderr)
             # Keep the copy already on this PC. Never send an empty list on error.
@@ -549,6 +551,30 @@ class Worker:
             if not cards:
                 raise RuntimeError("Choose a job card to write.")
             summary = write_practice_cards(cards)
+            voucher_summary = {"updated": 0, "results": []}
+            voucher_payloads = []
+            for raw in message.get("vouchers") or []:
+                if not isinstance(raw, dict):
+                    continue
+                row = _voucher_from_dict(raw)
+                payload = tally_voucher_payload(row)
+                if payload:
+                    voucher_payloads.append(payload)
+            if voucher_payloads:
+                try:
+                    voucher_summary = write_tally_vouchers(voucher_payloads)
+                except Exception as voucher_error:
+                    voucher_summary = {
+                        "updated": 0,
+                        "results": [
+                            {
+                                "ok": False,
+                                "voucher_number": "",
+                                "branch": "",
+                                "error": str(voucher_error),
+                            }
+                        ],
+                    }
         except Exception as error:
             self.emit({"event": "error", "message": str(error)})
             return
@@ -566,12 +592,26 @@ class Worker:
                         "error": item.get("error") or "Could not write that job card.",
                     }
                 )
+        vouchers_updated = voucher_summary.get("updated") or 0
+        vouchers_failed = []
+        for item in voucher_summary.get("results") or []:
+            if item.get("ok"):
+                continue
+            vouchers_failed.append(
+                {
+                    "voucher_number": item.get("voucher_number") or "",
+                    "branch": item.get("branch") or "",
+                    "error": item.get("error") or "Could not write that voucher.",
+                }
+            )
         self.emit(
             {
                 "event": "tracksheet.written",
                 "updated": summary.get("updated") or 0,
                 "written": written,
                 "failed": failed,
+                "vouchers_updated": vouchers_updated,
+                "vouchers_failed": vouchers_failed,
             }
         )
 
@@ -580,8 +620,48 @@ class Worker:
         if not path:
             self.emit({"event": "error", "message": "Choose a path for the Excel file."})
             return
+
+        def progress(label, done=None, total=None):
+            payload = {"event": "report.progress", "label": label}
+            if done is not None:
+                payload["done"] = done
+            if total is not None:
+                payload["total"] = total
+            self.emit(payload)
+
         snapshot = message.get("snapshot")
+        snapshot_path = (message.get("snapshot_path") or "").strip()
+        if snapshot_path:
+            try:
+                with open(snapshot_path, encoding="utf-8") as handle:
+                    loaded = json.load(handle)
+            except OSError as error:
+                self.emit(
+                    {
+                        "event": "error",
+                        "message": f"Could not read the compare file for Excel: {error}",
+                    }
+                )
+                return
+            except json.JSONDecodeError:
+                self.emit(
+                    {
+                        "event": "error",
+                        "message": "The compare file for Excel was not valid JSON.",
+                    }
+                )
+                return
+            if not isinstance(loaded, dict):
+                self.emit(
+                    {
+                        "event": "error",
+                        "message": "The compare file for Excel was not a compare result.",
+                    }
+                )
+                return
+            snapshot = loaded
         if isinstance(snapshot, dict):
+            progress("Reading compare")
             outcomes = [_outcome_from_dict(row) for row in (snapshot.get("rows") or [])]
             vouchers = [_voucher_from_dict(row) for row in (snapshot.get("vouchers") or [])]
             lines = [
@@ -591,7 +671,9 @@ class Worker:
                 f"From: {snapshot.get('from') or ''}  To: {snapshot.get('to') or ''}",
                 f"Saved at: {snapshot.get('saved_at') or ''}",
             ]
-            write_report(path, lines, outcomes, vouchers=vouchers)
+            write_report(
+                path, lines, outcomes, vouchers=vouchers, progress=progress
+            )
             self.emit({"event": "report.saved", "path": path})
             return
         if self._last_result is None:
@@ -609,6 +691,7 @@ class Worker:
             lines,
             self._last_result.outcomes,
             vouchers=self._last_result.vouchers,
+            progress=progress,
         )
         self.emit({"event": "report.saved", "path": path})
 
@@ -708,9 +791,12 @@ def _voucher_row(row):
         "voucher_type": row.voucher_type,
         "job_card_row": row.job_card_row,
         "total": row.total,
+        "customer": row.customer,
         "ledgers": row.ledgers,
         "status": row.status,
         "read_at": row.read_at,
+        "matched_sheet_row_id": int(getattr(row, "matched_sheet_row_id", 0) or 0),
+        "ledger_lines": getattr(row, "ledger_lines", "") or "",
     }
 
 
@@ -760,6 +846,10 @@ def _outcome_from_dict(data):
 
 def _voucher_from_dict(data):
     data = data or {}
+    try:
+        matched_id = int(data.get("matched_sheet_row_id") or 0)
+    except (TypeError, ValueError):
+        matched_id = 0
     return VoucherRow(
         voucher_number=str(data.get("voucher_number") or ""),
         when=str(data.get("when") or ""),
@@ -775,9 +865,12 @@ def _voucher_from_dict(data):
         voucher_type=str(data.get("voucher_type") or ""),
         job_card_row=str(data.get("job_card_row") or ""),
         total=str(data.get("total") or ""),
+        customer=str(data.get("customer") or ""),
         ledgers=str(data.get("ledgers") or ""),
         status=str(data.get("status") or ""),
         read_at=str(data.get("read_at") or ""),
+        matched_sheet_row_id=matched_id,
+        ledger_lines=str(data.get("ledger_lines") or ""),
     )
 
 

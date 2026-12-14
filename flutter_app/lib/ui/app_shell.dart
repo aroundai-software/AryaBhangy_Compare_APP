@@ -24,6 +24,7 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   int _tab = 0;
   bool _vasOpen = false;
+  bool _vasPrefetchStarted = false;
   int _fromTab = 0;
   String? _historyOpenRunId;
   String? _historyOpenMark;
@@ -39,6 +40,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   Widget? _settingsPage;
   Widget? _vasPage;
   final GlobalKey _settingsKey = GlobalKey();
+  final GlobalKey _vasKey = GlobalKey();
 
   @override
   void initState() {
@@ -67,11 +69,17 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
       _homePage = null;
       _settingsPage = null;
       _vasPage = null;
+      _vasPrefetchStarted = false;
     }
   }
 
   void _onPageSettled(AnimationStatus status) {
     if (status == AnimationStatus.completed && _fromTab != _tab && mounted) {
+      if (_tab == 2) {
+        // Warm VAS off-screen after Settings has finished sliding in.
+        _ensureVasPage();
+        _prefetchVasLedgers();
+      }
       setState(() {
         _fromTab = _tab;
         _showHistoryOpen();
@@ -84,14 +92,19 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
       return;
     }
     if (status == AnimationStatus.completed && _vasOpen) {
-      // Refresh after the slide so the move is not hit by a list rebuild.
-      widget.controller.loadVasLedgers();
+      // Prefetch usually filled the list while Settings was open; only load if empty.
+      if (!widget.controller.vasLedgersReady) {
+        widget.controller.loadVasLedgers();
+      }
       return;
     }
     if (status == AnimationStatus.dismissed && _vasOpen) {
       setState(() => _vasOpen = false);
     }
   }
+
+  /// Settled on Settings — keep VAS mounted at Offset(1,0) so open only slides.
+  bool get _holdVasWarm => _tab == 2 && _fromTab == 2;
 
   void _showHistoryOpen() {
     _shownHistoryToken = _historyOpenToken;
@@ -153,22 +166,47 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     _moveTo(index);
   }
 
+  void _ensureVasPage() {
+    _vasPage ??= VasLedgersPage(
+      key: _vasKey,
+      controller: widget.controller,
+      onBack: _closeVasLedgers,
+    );
+  }
+
+  void _prefetchVasLedgers() {
+    if (_vasPrefetchStarted) {
+      return;
+    }
+    _vasPrefetchStarted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.controller.loadVasLedgers();
+      }
+    });
+  }
+
   void _openVasLedgers() {
     if (_vasOpen && _vasSlide.value == 1) {
       return;
     }
-    _vasPage ??= VasLedgersPage(
-      controller: widget.controller,
-      onBack: _closeVasLedgers,
-    );
+    _ensureVasPage();
+    _prefetchVasLedgers();
     if (MediaQuery.disableAnimationsOf(context)) {
       setState(() => _vasOpen = true);
       _vasSlide.value = 1;
-      widget.controller.loadVasLedgers();
+      if (!widget.controller.vasLedgersReady) {
+        widget.controller.loadVasLedgers();
+      }
       return;
     }
+    // Same kick as tab slides: first frame after the click already moves.
     setState(() => _vasOpen = true);
-    _vasSlide.forward();
+    if (_vasSlide.status == AnimationStatus.reverse) {
+      _vasSlide.forward();
+    } else {
+      _vasSlide.forward(from: 0);
+    }
   }
 
   void _closeVasLedgers() {
@@ -237,29 +275,16 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                 animation: _vasCurve,
                 builder: (context, _) {
                   final t = _vasCurve.value;
-                  final vasLayer = _vasOpen || t > 0;
-                  if (!vasLayer) {
-                    return _pageBody(includeSettings: true);
-                  }
+                  final keepVas =
+                      (_holdVasWarm || _vasOpen || t > 0) && _vasPage != null;
                   final opening = _vasSlide.status != AnimationStatus.reverse;
                   final direction = opening ? 1.0 : -1.0;
                   final travel = opening ? t : 1 - t;
-                  final settings = _cachedSettings();
-                  final vasPage = _vasPage ??= VasLedgersPage(
-                    controller: widget.controller,
-                    onBack: _closeVasLedgers,
-                  );
+                  // Stable tree: same page body as tab slides; VAS overlays it.
+                  // No Settings reparent — that was the hitch vs Compare/History.
                   return Stack(
                     fit: StackFit.expand,
                     children: [
-                      // Keep Compare / History mounted without laying them out
-                      // while Settings and VAS Ledger slide.
-                      Visibility(
-                        visible: false,
-                        maintainState: true,
-                        maintainAnimation: true,
-                        child: _pageBody(includeSettings: false),
-                      ),
                       ExcludeFocus(
                         excluding: t > 0,
                         child: IgnorePointer(
@@ -267,21 +292,24 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                           child: FractionalTranslation(
                             translation: Offset(-t, 0),
                             transformHitTests: false,
-                            child: RepaintBoundary(child: settings),
+                            child: RepaintBoundary(
+                              child: _pageBody(includeSettings: true),
+                            ),
                           ),
                         ),
                       ),
-                      ExcludeFocus(
-                        excluding: t < 1,
-                        child: IgnorePointer(
-                          ignoring: t < 1,
-                          child: FractionalTranslation(
-                            translation: Offset(1 - t, 0),
-                            transformHitTests: false,
-                            child: RepaintBoundary(child: vasPage),
+                      if (keepVas)
+                        ExcludeFocus(
+                          excluding: t < 1,
+                          child: IgnorePointer(
+                            ignoring: t < 1,
+                            child: FractionalTranslation(
+                              translation: Offset(1 - t, 0),
+                              transformHitTests: false,
+                              child: RepaintBoundary(child: _vasPage!),
+                            ),
                           ),
                         ),
-                      ),
                       if (t > 0 && t < 1)
                         Positioned.fill(
                           child: IgnorePointer(
@@ -320,11 +348,6 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   }
 
   Widget _cachedSettings() {
-    // Build VAS Ledger while Settings is open so the slide only moves pages.
-    _vasPage ??= VasLedgersPage(
-      controller: widget.controller,
-      onBack: _closeVasLedgers,
-    );
     return _settingsPage ??= SettingsPage(
       key: _settingsKey,
       controller: widget.controller,

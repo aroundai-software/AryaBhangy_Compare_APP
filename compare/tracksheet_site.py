@@ -37,8 +37,14 @@ SITE = LIVE_SITE
 DATABASE = LIVE_DATABASE
 _demo_confirmed = False
 TABLE_ID = 561
+TALLY_VOUCHERS_TABLE_ID = 880
+# In-process demo/practice sink for Tally Vouchers (key = number + branch).
+_demo_voucher_store = {}
 DATE_FIELD = 5256
 JC_FIELD = 5253
+# Baserow field ids for Tally Vouchers upsert filters (resolved lazily).
+_voucher_number_field_id = None
+_voucher_branch_field_id = None
 MAX_DAYS = 31
 MAX_PAGES = 20
 # Parallel HTTP reads — most compare time is waiting on the site.
@@ -177,6 +183,206 @@ def write_practice_cards(cards, timeout=60):
     if not isinstance(body, dict):
         raise SiteError("The Tracksheet returned an unexpected reply.")
     return body
+
+
+def write_tally_vouchers(payloads, timeout=60):
+    """Upsert Tally Vouchers by Voucher Number + Branch.
+
+    Live Baserow table 880 when the write token is set. Demo/practice uses an
+    in-process store (and best-effort POST to /api/local/vouchers).
+    """
+    from compare.tally_vouchers import voucher_upsert_key
+
+    if _is_local_host(SITE):
+        raise SiteError(save_blocked_reason())
+    cleaned = []
+    for item in payloads or []:
+        if not isinstance(item, dict):
+            continue
+        number, branch = voucher_upsert_key(item)
+        if not number:
+            continue
+        cleaned.append(item)
+    if not cleaned:
+        return {"updated": 0, "results": []}
+    if _is_live_host(SITE):
+        return _write_original_tally_vouchers(cleaned, timeout)
+    if not can_save_site() or _is_live_host(DATABASE):
+        raise SiteError(save_blocked_reason())
+    return _write_demo_tally_vouchers(cleaned, timeout)
+
+
+def _write_demo_tally_vouchers(payloads, timeout):
+    """Practice sink: memory store + optional demo HTTP endpoint."""
+    from compare.tally_vouchers import voucher_upsert_key
+
+    results = []
+    updated = 0
+    for payload in payloads:
+        key = voucher_upsert_key(payload)
+        _demo_voucher_store[key] = dict(payload)
+        updated += 1
+        results.append(
+            {
+                "ok": True,
+                "voucher_number": key[0],
+                "branch": key[1],
+            }
+        )
+    # Best-effort notify the hosted demo; ignore if the route is missing.
+    try:
+        target = SITE.rstrip("/")
+        body = json.dumps({"vouchers": payloads}, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            target + "/api/local/vouchers",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "AryabhangyCompare",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=min(timeout, 15)) as response:
+            response.read()
+    except Exception:
+        pass
+    return {"updated": updated, "results": results}
+
+
+def _voucher_field_ids(token, timeout):
+    """Resolve Baserow field ids for Voucher Number and Branch on table 880."""
+    global _voucher_number_field_id, _voucher_branch_field_id
+    if _voucher_number_field_id and _voucher_branch_field_id:
+        return _voucher_number_field_id, _voucher_branch_field_id
+    fields = _get(
+        f"/api/database/fields/table/{TALLY_VOUCHERS_TABLE_ID}/",
+        token,
+        timeout,
+    )
+    items = fields if isinstance(fields, list) else fields.get("results") or []
+    number_id = None
+    branch_id = None
+    for field in items:
+        name = str(field.get("name") or "")
+        if name == "Voucher Number":
+            number_id = field.get("id")
+        elif name == "Branch":
+            branch_id = field.get("id")
+    if not number_id or not branch_id:
+        raise SiteError(
+            "Tally Vouchers table 880 is missing Voucher Number or Branch fields."
+        )
+    _voucher_number_field_id = number_id
+    _voucher_branch_field_id = branch_id
+    return number_id, branch_id
+
+
+def _find_tally_voucher_row(payload, token, timeout):
+    from compare.tally_vouchers import voucher_upsert_key
+
+    number, branch = voucher_upsert_key(payload)
+    number_id, branch_id = _voucher_field_ids(token, timeout)
+    query = (
+        f"/api/database/rows/table/{TALLY_VOUCHERS_TABLE_ID}/"
+        f"?user_field_names=true&size=20&page=1"
+        f"&filter__field_{number_id}__equal={urllib.parse.quote(number)}"
+        f"&filter__field_{branch_id}__equal={urllib.parse.quote(branch)}"
+    )
+    data = _get(query, token, timeout)
+    rows = data.get("results") or []
+    for row in rows:
+        if str(row.get("Voucher Number") or "").strip() != number:
+            continue
+        row_branch = row.get("Branch")
+        if isinstance(row_branch, dict):
+            row_branch = row_branch.get("value")
+        if str(row_branch or "").strip() != branch:
+            continue
+        try:
+            return int(row.get("id") or 0)
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def _baserow_write_body(payload):
+    """JSON body for Baserow; drop None so blank number fields stay empty."""
+    body = {}
+    for key, value in payload.items():
+        if value is None:
+            continue
+        if key == "Job Card Row" and value == "":
+            continue
+        body[key] = value
+    return body
+
+
+def _write_original_tally_vouchers(payloads, timeout):
+    """Create or PATCH rows on Baserow Tally Vouchers (table 880)."""
+    from compare.tally_vouchers import voucher_upsert_key
+
+    if not _original_write_ready():
+        raise SiteError(save_blocked_reason())
+    token = str(LIVE_WRITE_TOKEN).strip()
+    results = []
+    updated = 0
+    for payload in payloads:
+        number, branch = voucher_upsert_key(payload)
+        key = {"voucher_number": number, "branch": branch}
+        try:
+            row_id = _find_tally_voucher_row(payload, token, timeout)
+            body = json.dumps(
+                _baserow_write_body(payload), ensure_ascii=False
+            ).encode("utf-8")
+            if row_id > 0:
+                url = (
+                    f"{DATABASE.rstrip('/')}/api/database/rows/table/"
+                    f"{TALLY_VOUCHERS_TABLE_ID}/{row_id}/?user_field_names=true"
+                )
+                method = "PATCH"
+            else:
+                url = (
+                    f"{DATABASE.rstrip('/')}/api/database/rows/table/"
+                    f"{TALLY_VOUCHERS_TABLE_ID}/?user_field_names=true"
+                )
+                method = "POST"
+            request = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "Authorization": "Token " + token,
+                    "Content-Type": "application/json",
+                    "User-Agent": "AryabhangyCompare",
+                },
+                method=method,
+            )
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                response.read()
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace").strip()
+            results.append(
+                {
+                    "ok": False,
+                    **key,
+                    "error": detail or "The Tally Vouchers table refused the update.",
+                }
+            )
+            continue
+        except SiteError as error:
+            results.append({"ok": False, **key, "error": str(error)})
+            continue
+        except Exception:
+            results.append(
+                {
+                    "ok": False,
+                    **key,
+                    "error": "The Tally Vouchers table did not answer.",
+                }
+            )
+            continue
+        updated += 1
+        results.append({"ok": True, **key})
+    return {"updated": updated, "results": results}
 
 
 def _write_original_cards(cards, timeout):

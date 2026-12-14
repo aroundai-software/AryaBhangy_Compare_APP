@@ -353,6 +353,28 @@ class ClaimBillTests(unittest.TestCase):
         self.assertEqual(row.total, "9,000")
         self.assertEqual(row.labour, "8,000")
 
+    def test_claim_bill_parts_shows_spares_not_labour(self):
+        bill = claim(
+            bill="HO/CP/148/26-27",
+            voucher_type="Claim Bill-Parts",
+            service="Claim Bill-Parts",
+            amount="12,253",
+            customer="UNIVERSAL SOMPO GENERAL INSURANCE COMPANY LIMITED",
+            ledgers=(
+                "UNIVERSAL SOMPO GENERAL INSURANCE COMPANY LIMITED, "
+                "GST-SALES-PARTS, Output-SGST 9%, Output-CGST 9%"
+            ),
+            ledamts="12253, 10383.87, 934.565, 934.565",
+            narration="KL41X6864",
+        )
+        card = record(vehicle="KL41X6864")
+        result = compare([card], [bill])
+        row = _voucher(result, "HO/CP/148/26-27")
+        self.assertEqual(row.spares, "10,383.87")
+        self.assertEqual(row.labour, "")
+        self.assertEqual(row.total, "12,253")
+        self.assertNotIn("GST-SALES-PARTS", row.ledgers or "")
+
     def test_a_zero_claim_bill_stays_on_the_voucher_sheet(self):
         result = compare([], [claim(amount="0", ledgers="", ledamts="", narration="")])
         self.assertEqual(result.outcomes, [])

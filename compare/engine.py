@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 from compare.money import (
+    apply_claim_parts_bucket,
     decide_vas,
     format_money,
     join_name_list,
@@ -11,6 +12,8 @@ from compare.money import (
     parse_amount,
     split_item_list,
     split_name_list,
+    voucher_customer_and_ledgers,
+    voucher_ledger_lines,
     tally_bill_total,
     track_bill_total,
     vas_text_matches,
@@ -18,8 +21,10 @@ from compare.money import (
 from compare.normalize import (
     bill_compare_key,
     claim_identity,
+    customer_in_narration,
     format_date,
     is_claim_bill,
+    is_claim_bill_parts,
     is_left_out_sale,
     is_service_bill,
     job_card,
@@ -689,22 +694,57 @@ def _read_stamp(moment=None):
     return moment.strftime("%d %b %Y %H:%M")
 
 
-def _link_bills(links, bills, status, job_card_row):
-    """Remember the strongest status for a bill. Matched wins over Check, then No job card."""
+def _sheet_row_id_of(track_row) -> int:
+    try:
+        return int(getattr(track_row, "sheet_row_id", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _link_bills(links, bills, status, job_card_row, matched_sheet_row_id=0):
+    """Remember the strongest status for a bill. Matched wins over Check, then No job card.
+
+    ``job_card_row`` is the JC number for Excel/UI. ``matched_sheet_row_id`` is the
+    Baserow Job Cards row id for Tally Vouchers table 880.
+    """
     rank = {NO_JOB_CARD: 1, CHECK: 2, MATCHED: 3}.get(status, 1)
     row = "" if status == NO_JOB_CARD else (job_card_row or "")
+    try:
+        sheet_id = 0 if status == NO_JOB_CARD else int(matched_sheet_row_id or 0)
+    except (TypeError, ValueError):
+        sheet_id = 0
     for bill in bills or []:
         current = links.get(id(bill))
         if current and current[0] >= rank:
             continue
-        links[id(bill)] = (rank, status, row)
+        links[id(bill)] = (rank, status, row, sheet_id)
 
 
-def _ledger_lines(record):
-    names = split_name_list(getattr(record, "ledgers", ""))
-    if names:
-        return ", ".join(names)
-    return (getattr(record, "ledgers", "") or "").strip()
+def _link_bills_to_track(links, bills, status, track_row):
+    """Link bills to a Tracksheet card (JC number + Baserow row id)."""
+    if track_row is None:
+        _link_bills(links, bills, status, "", 0)
+        return
+    if isinstance(track_row, str):
+        _link_bills(links, bills, status, track_row, 0)
+        return
+    _link_bills(
+        links,
+        bills,
+        status,
+        getattr(track_row, "job_card", "") or "",
+        _sheet_row_id_of(track_row),
+    )
+
+
+def _voucher_customer_and_ledgers(record):
+    """Customer name + cleaned ledger lines for the Excel Vouchers sheet."""
+    raw = getattr(record, "ledgers", "") or ""
+    customer, ledgers = voucher_customer_and_ledgers(raw, getattr(record, "customer", "") or "")
+    if not ledgers and raw.strip() and not customer:
+        # Fallback when the list could not be split into names.
+        return (getattr(record, "customer", "") or "").strip(), raw.strip()
+    return customer, ledgers
 
 
 def _one_bill_money(record):
@@ -724,6 +764,8 @@ def _one_bill_money(record):
     )
     if parts["unreadable"]:
         return labour, spares, vas, total, "The ledger list could not be read."
+    if is_claim_bill_parts(record.voucher_type):
+        parts = apply_claim_parts_bucket(parts, record.ledgers)
     labour = format_money(parts["labour"]) if parts["labour"] else ""
     spares = format_money(parts["spares"]) if parts["spares"] else ""
     vas = ", ".join(parts["vas"])
@@ -749,7 +791,18 @@ def _voucher_rows(tally_records, notes=None, links=None, read_at=""):
         labour, spares, vas, total, extra = _one_bill_money(record)
         if extra:
             note = (note + " " if note else "") + extra
-        _rank, status, job_card_row = links.get(id(record), (1, NO_JOB_CARD, ""))
+        linked = links.get(id(record), (1, NO_JOB_CARD, "", 0))
+        if len(linked) == 3:
+            _rank, status, job_card_row = linked
+            matched_sheet_row_id = 0
+        else:
+            _rank, status, job_card_row, matched_sheet_row_id = linked
+        customer, ledgers = _voucher_customer_and_ledgers(record)
+        ledger_lines = voucher_ledger_lines(
+            record.ledgers,
+            record.ledamts,
+            party_name=record.customer,
+        )
         rows.append(
             VoucherRow(
                 voucher_number=record.bill,
@@ -766,9 +819,12 @@ def _voucher_rows(tally_records, notes=None, links=None, read_at=""):
                 voucher_type=record.voucher_type,
                 job_card_row=job_card_row,
                 total=total,
-                ledgers=_ledger_lines(record),
+                customer=customer,
+                ledgers=ledgers,
                 status=status,
                 read_at=read_at,
+                matched_sheet_row_id=int(matched_sheet_row_id or 0),
+                ledger_lines=ledger_lines,
             )
         )
     return rows
@@ -857,22 +913,46 @@ def _day_phrase(days):
     return f"{days} days apart"
 
 
-def _nearest_card(job_card, vehicle, bill_on, cards, customer):
+def _nearest_card(job_card, vehicle, bill_on, cards, customer, narration=""):
     """The closest Tracksheet card a bill with no exact match might belong to.
 
-    One character off, or the same last 4 digits within NEAR_MATCH_DAYS.
-    The customer name has to agree. The same job card is left out: that case
-    is already Check manually.
+    Order: party customer, then narration customer, then same vehicle only
+    (last resort when names still disagree). One character off and same last 4
+    digits still need a customer name. The same job card is left out.
     """
     wanted = vehicle_key(vehicle)
     if not wanted:
         return None
+    names = []
+    for name in (customer, customer_in_narration(narration)):
+        text = (name or "").strip()
+        if text and text not in names:
+            names.append(text)
+    for name in names:
+        found = _pick_nearest_card(
+            job_card, wanted, bill_on, cards, customer=name, exact_vehicle_only=False
+        )
+        if found is not None:
+            return found
+    # Last resort: exact same plate within the date window, even if names differ.
+    found = _pick_nearest_card(
+        job_card, wanted, bill_on, cards, customer="", exact_vehicle_only=True
+    )
+    if found is None:
+        return None
+    card, sentence = found
+    return card, sentence + " The customer names differ."
+
+
+def _pick_nearest_card(job_card, wanted, bill_on, cards, customer="", exact_vehicle_only=False):
+    """Pick one nearby card. Empty customer skips the name check (same vehicle only)."""
     serial = wanted[-4:] if len(wanted) >= 4 and wanted[-4:].isdigit() else ""
+    need_customer = bool(customer)
     best = None
     for card in cards:
         if not card.job_card or not card.vehicle or card.job_card == job_card:
             continue
-        if not same_customer(customer, card.customer):
+        if need_customer and not same_customer(customer, card.customer):
             continue
         found = vehicle_key(card.vehicle)
         if not found:
@@ -883,7 +963,7 @@ def _nearest_card(job_card, vehicle, bill_on, cards, customer):
             if days is None or days > NEAR_MATCH_DAYS:
                 continue
             kind, rank = "same", 0
-        elif plain:
+        elif exact_vehicle_only or plain:
             continue
         elif len(found) == len(wanted) and sum(a != b for a, b in zip(found, wanted)) == 1:
             kind, rank = "character", 1
@@ -1191,7 +1271,7 @@ def _place_claim_bills(claim_bills, track_records, links, notes):
             place = "narration" if jc_narration else "reference"
             cards = _cards_for_claim_jc(found_card, bill.branch, track_records)
             if len(cards) == 1:
-                _link_bills(links, [bill], MATCHED, cards[0].job_card)
+                _link_bills_to_track(links, [bill], MATCHED, cards[0])
                 notes[id(bill)] = f"Claim bill. JC {found_card} was in the {place}."
             elif len(cards) > 1:
                 _link_bills(links, [bill], CHECK, "")
@@ -1209,7 +1289,7 @@ def _place_claim_bills(claim_bills, track_records, links, notes):
             place = "narration" if vehicle_narration else "reference"
             cards = _cards_for_claim_vehicle(found_vehicle, bill.branch, track_records)
             if len(cards) == 1:
-                _link_bills(links, [bill], MATCHED, cards[0].job_card)
+                _link_bills_to_track(links, [bill], MATCHED, cards[0])
                 notes[id(bill)] = f"Claim bill. The vehicle was in the {place}."
             elif len(cards) > 1:
                 _link_bills(links, [bill], CHECK, "")
@@ -1438,13 +1518,13 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
         described.tally_bills = _bills(tally_members)
         _stamp_sheet(described, members)
         _stamp_tally(described, tally_members)
-        _link_bills(links, tally_members, CHECK, card)
+        _link_bills(links, tally_members, CHECK, card, _sheet_row_id_of(members[0]) if members else 0)
         outcomes.append(_set_category(described, ONE_MATCH))
         for vehicle in vehicles:
             handled.add((year, card, vehicle))
             service_key = (year, card, vehicle)
             services = [] if service_key in ambiguous_keys else attached.get(service_key, [])
-            _link_bills(links, services, CHECK, card)
+            _link_bills(links, services, CHECK, card, _sheet_row_id_of(members[0]) if members else 0)
 
     near_cards = [
         record
@@ -1463,9 +1543,9 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
 
         if len(track_rows) > 1 and tally_rows:
             outcomes.append(_duplicate_outcome(track_rows, tally_rows))
-            _link_bills(links, tally_rows, CHECK, track_rows[0].job_card)
+            _link_bills_to_track(links, tally_rows, CHECK, track_rows[0])
             services = [] if key in ambiguous_keys else attached.get(key, [])
-            _link_bills(links, services, CHECK, track_rows[0].job_card)
+            _link_bills_to_track(links, services, CHECK, track_rows[0])
             continue
         if len(track_rows) > 1:
             for cluster in _date_clusters(track_rows):
@@ -1646,8 +1726,8 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                     )
                     _emit(described, NOT_MATCHING)
             voucher_status = MATCHED if described.mark in (ADDED, KEEP) else CHECK
-            _link_bills(links, tally_rows, voucher_status, track_rows[0].job_card)
-            _link_bills(links, services, voucher_status, track_rows[0].job_card)
+            _link_bills_to_track(links, tally_rows, voucher_status, track_rows[0])
+            _link_bills_to_track(links, services, voucher_status, track_rows[0])
             continue
 
         if tally_rows and not track_rows:
@@ -1727,8 +1807,8 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                 )
                 if not described.category:
                     _set_category(described, ONE_MATCH)
-                _link_bills(links, tally_rows, CHECK, track_members[0].job_card)
-                _link_bills(links, services, CHECK, track_members[0].job_card)
+                _link_bills_to_track(links, tally_rows, CHECK, track_members[0])
+                _link_bills_to_track(links, services, CHECK, track_members[0])
                 outcomes.append(described)
                 continue
             described = _describe(tally_rows)
@@ -1756,6 +1836,7 @@ def compare(track_records, tally_records, service_types=None, suggestion_records
                 bill_on,
                 near_cards,
                 _join(row.customer for row in tally_rows),
+                _join(row.narration for row in tally_rows if row.narration),
             )
             if near is not None:
                 suggestion, sentence = near

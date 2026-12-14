@@ -1,7 +1,7 @@
 """Shared VAS ledger list.
 
-Compare still maps bills with the names in the program. This module only
-reads and saves the shared list, and keeps a copy on the PC.
+Compare maps bills from this list. The PC keeps a copy. An empty shared table
+is filled once from DEFAULT_VAS_LEDGERS, with a history row for each insert.
 """
 
 from __future__ import annotations
@@ -17,9 +17,30 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from compare.money import _VAS_LEDGERS
-
 _TIMEOUT = 5
+
+# First fill for an empty shared table. Later edits stay in Supabase.
+# Client list 14 Dec 2026 (VAS LEDGERS.xlsx). EXPRESS SERVICE is added by hand.
+DEFAULT_VAS_LEDGERS = (
+    ("AMC(SERVICE) (VAS)", "AMC"),
+    ("TEFLON COATING (VAS)", "Teflon"),
+    ("TEFLON COATING (VAS) - RG", "Teflon (Outside)"),
+    ("BOTTOM PAINTING (VAS)", "Bottom Painting"),
+    ("DECARBONISING (VAS)", "Decarbonising"),
+    ("CHAIN LUBRICATION (VAS)", "Chain Lube"),
+    ("ARM GREASING (VAS)", "Pivot Arm Greasing"),
+    ("FULL PAINTING (VAS)", "Full Painting"),
+    ("INJECTOR CLEANING (VAS)", "Injector Cleaning"),
+    ("ANTI RUST COATING (VAS)", "Anti-Rust"),
+    ("ANTI RUST COATING (VAS) -RG", "Anti-Rust (Outside)"),
+    ("FORK REPAIR (VAS)", "Fork Oil Change"),
+    ("CARBURETOR-OVERHAUL (VAS)", "Carburetor Overhaul"),
+    ("SILENCER COATING (VAS)", "Silencer Coating"),
+    ("BATTERY CHANGE (VAS)", "Battery"),
+    ("TYRE FITTING (VAS)", "Tyre"),
+    ("QUICK DC SERVICE (VAS)", "Quick DC"),
+    ("EXTENDED WARRANTY PLUS(VAS)", "EW+"),
+)
 
 
 class LedgerRejected(Exception):
@@ -30,13 +51,27 @@ class LedgerOffline(Exception):
     """The shared list could not be reached."""
 
 
-def vas_words() -> list[str]:
-    """Tracksheet VAS words a ledger can point at."""
+def vas_words(rows=None) -> list[str]:
+    """Tracksheet VAS words from the shared rows, or from the seed defaults."""
     words = []
-    for _ledger, word in _VAS_LEDGERS:
-        if word not in words:
+    source = rows if rows is not None else (
+        {"vas_name": word} for _ledger, word in DEFAULT_VAS_LEDGERS
+    )
+    for row in source:
+        if isinstance(row, dict):
+            word = str(row.get("vas_name") or "").strip()
+        else:
+            word = str(row[1] if len(row) > 1 else row[0] or "").strip()
+        if word and word not in words:
             words.append(word)
     return words
+
+
+def apply_rows_to_compare(rows) -> None:
+    """Point Compare at these shared rows for this process."""
+    from compare.money import use_vas_ledgers
+
+    use_vas_ledgers(rows or [])
 
 
 def fold_ledger_name(name) -> str:
@@ -107,18 +142,25 @@ def write_cache(data, path=None) -> None:
     file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _mark_downloaded(cached) -> None:
+    """Record when this PC last got a fresh shared list (or a confirmed save)."""
+    cached["downloaded_at"] = _now_stamp()
+
+
 def _apply_pending(rows, pending) -> list:
     shown = [dict(row) for row in rows if isinstance(row, dict)]
     for item in pending:
         if not isinstance(item, dict):
             continue
         op = item.get("op")
+        stamp = str(item.get("updated_at") or "") or _now_stamp()
         if op == "added":
             shown.append(
                 {
                     "id": item.get("local_id") or "",
                     "ledger_name": item.get("ledger_name") or "",
                     "vas_name": item.get("vas_name") or "",
+                    "updated_at": stamp,
                 }
             )
         elif op == "updated":
@@ -127,6 +169,7 @@ def _apply_pending(rows, pending) -> list:
                 if row.get("id") == target:
                     row["ledger_name"] = item.get("ledger_name") or row.get("ledger_name")
                     row["vas_name"] = item.get("vas_name") or row.get("vas_name")
+                    row["updated_at"] = stamp
         elif op == "removed":
             target = item.get("id") or ""
             shown = [row for row in shown if row.get("id") != target]
@@ -152,7 +195,7 @@ class VasLedgerStore:
         shown = _apply_pending(cached["rows"], cached["pending"])
         note = ""
         if cached["pending"]:
-            note = "Some changes are still on this PC. They will be saved when the connection is back."
+            note = "Some changes are still only here. They will go to every branch when the connection is back."
         return self._payload(shown, "copy", note)
 
     def error_list(self, note, client_id="") -> dict:
@@ -172,28 +215,60 @@ class VasLedgerStore:
     def list_ledgers(self) -> dict:
         if not self.url or not self.key:
             cached = read_cache(self.cache_file)
+            shown = _apply_pending(cached["rows"], cached["pending"])
+            apply_rows_to_compare(shown)
             return self._payload(
-                _apply_pending(cached["rows"], cached["pending"]),
+                shown,
                 "copy",
-                "The shared list is not connected on this PC.",
+                "The shared list is not connected here.",
             )
         self._flush_pending()
         cached = read_cache(self.cache_file)
         try:
             rows = self._get_rows()
         except LedgerOffline:
+            shown = _apply_pending(cached["rows"], cached["pending"])
+            apply_rows_to_compare(shown)
             return self._payload(
-                _apply_pending(cached["rows"], cached["pending"]),
+                shown,
                 "copy",
                 "Showing the last downloaded list. The shared list could not be reached.",
             )
         cached["rows"] = rows
+        _mark_downloaded(cached)
         write_cache(cached, self.cache_file)
         shown = _apply_pending(rows, cached["pending"])
         note = ""
         if cached["pending"]:
-            note = "Some changes are still on this PC. They will be saved when the connection is back."
+            note = "Some changes are still only here. They will go to every branch when the connection is back."
+        apply_rows_to_compare(shown)
         return self._payload(shown, "remote" if not cached["pending"] else "copy", note)
+
+    def ensure_seeded(self) -> dict:
+        """Fill an empty shared table from the seed defaults, with history rows."""
+        if not self.url or not self.key:
+            return self.list_ledgers()
+        self._flush_pending()
+        try:
+            rows = self._get_rows()
+        except LedgerOffline:
+            return self.list_ledgers()
+        if rows:
+            return self.list_ledgers()
+        for ledger, word in DEFAULT_VAS_LEDGERS:
+            item = {
+                "op": "added",
+                "ledger_name": display_ledger_name(ledger),
+                "vas_name": display_ledger_name(word),
+                "local_id": "seed-" + uuid.uuid4().hex,
+            }
+            try:
+                self._apply_remote(item, {})
+            except LedgerRejected:
+                continue
+            except LedgerOffline:
+                break
+        return self.list_ledgers()
 
     def save_ledger(self, ledger_name, vas_name, ledger_id="", client_id="") -> dict:
         name = display_ledger_name(ledger_name)
@@ -229,6 +304,7 @@ class VasLedgerStore:
             "vas_name": word,
             "ledger_name_before": (before or {}).get("ledger_name") or "",
             "vas_name_before": (before or {}).get("vas_name") or "",
+            "updated_at": _now_stamp(),
         }
         return finish(self._commit(item))
 
@@ -267,16 +343,16 @@ class VasLedgerStore:
             ]
             write_cache(cached, self.cache_file)
             shown = _apply_pending(cached["rows"], cached["pending"])
-            return self._payload(shown, "copy", "Removed on this PC.")
+            return self._payload(shown, "copy", "Removed here for now.")
         if not self.url or not self.key:
-            return self._queue(item, cached, "The shared list is not connected on this PC.")
+            return self._queue(item, cached, "The shared list is not connected here.")
         self._flush_pending()
         cached = read_cache(self.cache_file)
         if cached["pending"]:
             return self._queue(
                 item,
                 cached,
-                "This change is on this PC. It will be saved when the connection is back.",
+                "This change is saved here for now. It will go to every branch when the connection is back.",
             )
         try:
             saved_row = self._apply_remote(item, {})
@@ -284,25 +360,15 @@ class VasLedgerStore:
             return self._queue(
                 item,
                 cached,
-                "This change is on this PC. It will be saved when the connection is back.",
+                "This change is saved here for now. It will go to every branch when the connection is back.",
             )
         except LedgerRejected as error:
             return self._current(str(error))
         cached = read_cache(self.cache_file)
-        drop = {str(item.get("id") or ""), str(item.get("local_id") or "")}
-        if isinstance(saved_row, dict):
-            drop.add(str(saved_row.get("id") or ""))
-        drop.discard("")
-        rows = [
-            row
-            for row in cached.get("rows") or []
-            if isinstance(row, dict) and str(row.get("id") or "") not in drop
-        ]
-        if item["op"] != "removed" and isinstance(saved_row, dict):
-            rows.append(saved_row)
-        rows.sort(key=lambda row: fold_ledger_name(row.get("ledger_name")))
+        rows = self._merge_into_rows(cached.get("rows") or [], item, saved_row, {})
         cached["rows"] = rows
         cached["pending"] = []
+        _mark_downloaded(cached)
         write_cache(cached, self.cache_file)
         return self._payload(rows, "remote", "")
 
@@ -325,6 +391,7 @@ class VasLedgerStore:
                 rows = self._get_rows()
                 cached = read_cache(self.cache_file)
                 cached["rows"] = rows
+                _mark_downloaded(cached)
                 write_cache(cached, self.cache_file)
                 return _apply_pending(rows, cached["pending"])
             except LedgerOffline:
@@ -332,22 +399,103 @@ class VasLedgerStore:
         cached = read_cache(self.cache_file)
         return _apply_pending(cached["rows"], cached["pending"])
 
+    def _merge_into_rows(self, rows, item, saved_row, id_map) -> list:
+        """Put a successful save or remove into the PC copy."""
+        drop = {str(item.get("id") or ""), str(item.get("local_id") or "")}
+        for key in list(drop):
+            mapped = id_map.get(key)
+            if mapped:
+                drop.add(str(mapped))
+        if isinstance(saved_row, dict):
+            drop.add(str(saved_row.get("id") or ""))
+        drop.discard("")
+        merged = [
+            dict(row)
+            for row in rows
+            if isinstance(row, dict) and str(row.get("id") or "") not in drop
+        ]
+        if item.get("op") != "removed" and isinstance(saved_row, dict):
+            merged.append(
+                {
+                    "id": str(saved_row.get("id") or ""),
+                    "ledger_name": str(saved_row.get("ledger_name") or ""),
+                    "vas_name": str(saved_row.get("vas_name") or ""),
+                    "updated_at": str(saved_row.get("updated_at") or ""),
+                }
+            )
+        merged.sort(key=lambda row: fold_ledger_name(row.get("ledger_name")))
+        return merged
+
+    def _remote_row_for_name(self, ledger_name) -> dict | None:
+        """Find the shared row for this ledger name, if the list can be reached."""
+        try:
+            remote_rows = self._get_rows()
+        except LedgerOffline:
+            return None
+        folded = fold_ledger_name(ledger_name)
+        for row in remote_rows:
+            if fold_ledger_name(row.get("ledger_name")) == folded:
+                return {
+                    "id": str(row.get("id") or ""),
+                    "ledger_name": str(row.get("ledger_name") or ""),
+                    "vas_name": str(row.get("vas_name") or ""),
+                    "updated_at": str(row.get("updated_at") or ""),
+                }
+        return None
+
     def _flush_pending(self) -> None:
         cached = read_cache(self.cache_file)
         pending = list(cached["pending"])
         if not pending or not self.url or not self.key:
             return
         id_map = {}
-        done = 0
-        for item in pending:
+        rows = [dict(row) for row in cached.get("rows") or [] if isinstance(row, dict)]
+        remaining = []
+        changed = False
+        index = 0
+        while index < len(pending):
+            item = pending[index]
             try:
-                self._apply_remote(item, id_map)
-            except (LedgerOffline, LedgerRejected):
+                saved_row = self._apply_remote(item, id_map)
+            except LedgerOffline:
+                remaining.extend(pending[index:])
                 break
-            done += 1
-        if done:
-            cached["pending"] = pending[done:]
-            write_cache(cached, self.cache_file)
+            except LedgerRejected:
+                if item.get("op") == "added":
+                    # Another PC already has this ledger. Drop the pending add.
+                    remote = self._remote_row_for_name(item.get("ledger_name"))
+                    if remote is not None:
+                        server_id = remote.get("id") or ""
+                        if item.get("local_id") and server_id:
+                            id_map[item["local_id"]] = server_id
+                        if item.get("id") and server_id:
+                            id_map[item["id"]] = server_id
+                        rows = self._merge_into_rows(rows, item, remote, id_map)
+                    changed = True
+                    index += 1
+                    continue
+                remaining.extend(pending[index:])
+                break
+            rows = self._merge_into_rows(rows, item, saved_row, id_map)
+            changed = True
+            index += 1
+        remapped = []
+        for item in remaining:
+            kept = dict(item)
+            old_id = kept.get("id")
+            if old_id in id_map:
+                kept["id"] = id_map[old_id]
+            old_local = kept.get("local_id")
+            if old_local in id_map and kept.get("op") != "added":
+                kept["local_id"] = id_map[old_local]
+            remapped.append(kept)
+        if not changed and remapped == list(cached.get("pending") or []):
+            return
+        cached["rows"] = rows
+        cached["pending"] = remapped
+        if changed:
+            _mark_downloaded(cached)
+        write_cache(cached, self.cache_file)
 
     def _apply_remote(self, item, id_map) -> dict | None:
         op = item.get("op")
@@ -422,19 +570,23 @@ class VasLedgerStore:
     def _write_history(self, ledger_id, action, before_name, after_name, before_word, after_word) -> None:
         if not ledger_id or str(ledger_id).startswith("local-"):
             return
-        self._request(
-            "POST",
-            "/vas_ledger_changes",
-            {
-                "ledger_id": ledger_id,
-                "computer_name": self.computer_name,
-                "action": action,
-                "ledger_name_before": before_name or None,
-                "ledger_name_after": after_name or None,
-                "vas_name_before": before_word or None,
-                "vas_name_after": after_word or None,
-            },
-        )
+        try:
+            self._request(
+                "POST",
+                "/vas_ledger_changes",
+                {
+                    "ledger_id": ledger_id,
+                    "computer_name": self.computer_name,
+                    "action": action,
+                    "ledger_name_before": before_name or None,
+                    "ledger_name_after": after_name or None,
+                    "vas_name_before": before_word or None,
+                    "vas_name_after": after_word or None,
+                },
+            )
+        except (LedgerOffline, LedgerRejected):
+            # The ledger row already saved. Do not re-queue the whole change.
+            return
 
     def _get_rows(self) -> list:
         payload = self._request(
@@ -514,9 +666,10 @@ class VasLedgerStore:
                     "updated_at": str(row.get("updated_at") or ""),
                 }
             )
+        apply_rows_to_compare(clean)
         return {
             "rows": clean,
-            "words": vas_words(),
+            "words": vas_words(clean),
             "source": source,
             "note": note,
         }

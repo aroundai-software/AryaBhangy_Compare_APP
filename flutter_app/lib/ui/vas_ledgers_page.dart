@@ -89,10 +89,21 @@ class _VasLedgersPageState extends State<VasLedgersPage> {
                     ),
                     const SizedBox(width: 10),
                     OutlinedButton.icon(
-                      onPressed: busy ? null : () => controller.loadVasLedgers(force: true),
+                      onPressed: busy
+                          ? null
+                          : () => controller.loadVasLedgers(force: true),
                       style: glassLook(foreground: tsGreen),
-                      icon: const Icon(Icons.refresh, size: 18),
-                      label: const Text('Refresh'),
+                      icon: busy
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: tsGreen,
+                              ),
+                            )
+                          : const Icon(Icons.refresh, size: 18),
+                      label: Text(busy ? 'Refreshing…' : 'Refresh'),
                     ),
                     const SizedBox(width: 10),
                     _AddLedgerButton(
@@ -120,44 +131,48 @@ class _VasLedgersPageState extends State<VasLedgersPage> {
                 ],
                 const SizedBox(height: 14),
                 Expanded(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: tsWhite,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: tsLine),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Column(
-                        children: [
-                          const _Header(),
-                          Expanded(
-                            child: !controller.vasLedgersReady
-                                ? const Center(child: CircularProgressIndicator())
-                                : rows.isEmpty
-                                    ? _EmptyLedgers(
-                                        filtered: controller.vasLedgers.isNotEmpty,
-                                        onAdd: busy ? null : () => _edit(context, controller, null),
-                                      )
-                                    : Scrollbar(
-                                        controller: _tableScroll,
-                                        thumbVisibility: true,
-                                        child: ListView.builder(
+                  child: RepaintBoundary(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: tsWhite,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: tsLine),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Column(
+                          children: [
+                            const _Header(),
+                            Expanded(
+                              child: !controller.vasLedgersReady
+                                  ? const Center(child: CircularProgressIndicator())
+                                  : rows.isEmpty
+                                      ? _EmptyLedgers(
+                                          filtered: controller.vasLedgers.isNotEmpty,
+                                          onAdd: busy
+                                              ? null
+                                              : () => _edit(context, controller, null),
+                                        )
+                                      : Scrollbar(
                                           controller: _tableScroll,
-                                          physics: const BouncingScrollPhysics(
-                                            parent: AlwaysScrollableScrollPhysics(),
-                                          ),
-                                          itemCount: rows.length,
-                                          itemBuilder: (context, index) => _LedgerLine(
-                                            controller: controller,
-                                            row: rows[index],
-                                            number: index + 1,
-                                            shaded: index.isOdd,
+                                          thumbVisibility: true,
+                                          child: ListView.builder(
+                                            controller: _tableScroll,
+                                            physics: const BouncingScrollPhysics(
+                                              parent: AlwaysScrollableScrollPhysics(),
+                                            ),
+                                            itemCount: rows.length,
+                                            itemBuilder: (context, index) => _LedgerLine(
+                                              controller: controller,
+                                              row: rows[index],
+                                              number: index + 1,
+                                              shaded: index.isOdd,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                          ),
-                        ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -392,6 +407,7 @@ bool _vasNoteIsError(String note) {
     'The shared list is not connected here.',
     'Removed here for now.',
     'Showing the last downloaded list. The shared list could not be reached.',
+    CompareController.vasListUpdatedNote,
   };
   return !info.contains(note.trim());
 }

@@ -10,6 +10,33 @@ String markLabel(String mark) => mark == statusAdded ? statusAddedLabel : mark;
 const statusRemoved = 'Removed from tracksheet';
 const statusCheck = 'Check manually';
 const statusKeep = 'No change';
+/// Detail tab for insurer claim vouchers (not a Job Card mark).
+const statusClaimBills = 'Claim bills';
+
+bool isClaimBillType(String voucherType) {
+  final folded = voucherType
+      .toUpperCase()
+      .replaceAll('_', ' ')
+      .replaceAll('-', ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return folded == 'CLAIM BILL LABOUR' || folded == 'CLAIM BILL PARTS';
+}
+
+List<VoucherRowView> claimBillRows(Iterable<VoucherRowView> vouchers) {
+  return [
+    for (final row in vouchers)
+      if (isClaimBillType(row.voucherType)) row,
+  ];
+}
+
+double parseMoneyDisplay(String value) {
+  final cleaned = value.replaceAll(',', '').replaceAll(' ', '').trim();
+  if (cleaned.isEmpty) {
+    return 0;
+  }
+  return double.tryParse(cleaned) ?? 0;
+}
 
 class OutcomeRow {
   const OutcomeRow({
@@ -202,9 +229,12 @@ class VoucherRowView {
     this.voucherType = '',
     this.jobCardRow = '',
     this.total = '',
+    this.customer = '',
     this.ledgers = '',
     this.status = '',
     this.readAt = '',
+    this.matchedSheetRowId = 0,
+    this.ledgerLines = '',
   });
 
   final String voucherNumber;
@@ -221,11 +251,21 @@ class VoucherRowView {
   final String voucherType;
   final String jobCardRow;
   final String total;
+  final String customer;
   final String ledgers;
   final String status;
   final String readAt;
+  final int matchedSheetRowId;
+  final String ledgerLines;
 
   factory VoucherRowView.fromJson(Map<String, dynamic> json) {
+    final rawId = json['matched_sheet_row_id'];
+    int matchedId = 0;
+    if (rawId is int) {
+      matchedId = rawId;
+    } else if (rawId != null) {
+      matchedId = int.tryParse(rawId.toString()) ?? 0;
+    }
     return VoucherRowView(
       voucherNumber: (json['voucher_number'] ?? '').toString(),
       when: (json['when'] ?? '').toString(),
@@ -241,9 +281,12 @@ class VoucherRowView {
       voucherType: (json['voucher_type'] ?? '').toString(),
       jobCardRow: (json['job_card_row'] ?? '').toString(),
       total: (json['total'] ?? '').toString(),
+      customer: (json['customer'] ?? '').toString(),
       ledgers: (json['ledgers'] ?? '').toString(),
       status: (json['status'] ?? '').toString(),
       readAt: (json['read_at'] ?? '').toString(),
+      matchedSheetRowId: matchedId,
+      ledgerLines: (json['ledger_lines'] ?? '').toString(),
     );
   }
 
@@ -262,9 +305,12 @@ class VoucherRowView {
         'voucher_type': voucherType,
         'job_card_row': jobCardRow,
         'total': total,
+        'customer': customer,
         'ledgers': ledgers,
         'status': status,
         'read_at': readAt,
+        'matched_sheet_row_id': matchedSheetRowId,
+        'ledger_lines': ledgerLines,
       };
 }
 

@@ -7,17 +7,22 @@ Finder _tab(String label) => find.widgetWithText(InkWell, label);
 
 FractionalTranslation _slideOf(WidgetTester tester, String text) {
   final leaf = find.text(text).evaluate().single;
-  FractionalTranslation? slide;
+  final slides = <FractionalTranslation>[];
   leaf.visitAncestorElements((element) {
     final widget = element.widget;
     if (widget is FractionalTranslation) {
-      slide = widget;
-      return false;
+      slides.add(widget);
     }
     return true;
   });
-  expect(slide, isNotNull);
-  return slide!;
+  expect(slides, isNotEmpty);
+  // Tab slides nest under the VAS overlay translation (often 0). Prefer motion.
+  for (final slide in slides) {
+    if (slide.translation != Offset.zero) {
+      return slide;
+    }
+  }
+  return slides.first;
 }
 
 void main() {
@@ -58,6 +63,21 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Tally port').hitTestable(), findsOneWidget);
     expect(find.text('Compare history').hitTestable(), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'VAS Ledger'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 170));
+
+    const vasBlurb =
+        'This list is shared across all branches. A change here is saved everywhere.';
+    expect(_slideOf(tester, vasBlurb).translation.dx, greaterThan(0));
+    expect(_slideOf(tester, 'Tally port').translation.dx, lessThan(0));
+
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text(vasBlurb).hitTestable(), findsOneWidget);
+    expect(find.text('Tally port').hitTestable(), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

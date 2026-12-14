@@ -149,7 +149,7 @@ class EngineTests(unittest.TestCase):
     def test_one_different_column_is_added_and_the_same_columns_are_no_change(self):
         same = compare(
             [record(bill="6400", labour="259.60", spares="1,293.83", amount="1,553.43", vas="Mileage Tuning, Chain Lube", items="ENGINE OIL\nO RING")],
-            [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1293.83", amount="1553.43", vas="CHAIN LUBE", items="O RING\nENGINE OIL")],
+            [record(source="tally", bill="KL10000126006400", labour="259.60", spares="1293.83", amount="1553.43", vas="CHAIN LUBRICATION (VAS)", items="O RING\nENGINE OIL")],
         )
         self.assertEqual(same.count(KEEP), 1)
         items_only = compare(
@@ -232,7 +232,7 @@ class EngineTests(unittest.TestCase):
             record(
                 source="tally",
                 bill="KL10000126006400",
-                vas="CHAIN LUBRICATION, RSA",
+                vas="CHAIN LUBRICATION (VAS), RSA",
                 labour="259.60",
                 spares="1,293.83",
             )
@@ -249,7 +249,7 @@ class EngineTests(unittest.TestCase):
             record(
                 source="tally",
                 bill="KL10000126006400",
-                vas="CHAIN LUBRICATION, ANTI RUST COATING",
+                vas="CHAIN LUBRICATION (VAS), ANTI RUST COATING (VAS)",
                 on=date(2026, 11, 10),
                 **money,
             )
@@ -279,7 +279,7 @@ class EngineTests(unittest.TestCase):
             record(
                 source="tally",
                 bill="KL10000126006400",
-                vas="CHAIN LUBRICATION, ANTI RUST COATING",
+                vas="CHAIN LUBRICATION (VAS), ANTI RUST COATING (VAS)",
                 on=date(2026, 12, 22),
                 **money,
             )
@@ -297,7 +297,7 @@ class EngineTests(unittest.TestCase):
             record(
                 source="tally",
                 bill="KL10000126006400",
-                vas="CHAIN LUBRICATION, ANTI RUST COATING",
+                vas="CHAIN LUBRICATION (VAS), ANTI RUST COATING (VAS)",
                 on=date(2026, 11, 10),
             ),
             record(
@@ -319,7 +319,7 @@ class EngineTests(unittest.TestCase):
             record(
                 source="tally",
                 bill="KL10000126006400",
-                vas="CHAIN LUBRICATION",
+                vas="CHAIN LUBRICATION (VAS)",
                 on=date(2026, 12, 22),
                 **money,
             )
@@ -336,7 +336,7 @@ class EngineTests(unittest.TestCase):
             record(
                 source="tally",
                 bill="KL10000126006400",
-                vas="TEFLON COATING (RG)",
+                vas="TEFLON COATING (VAS) - RG",
                 on=date(2026, 12, 22),
                 **money,
             )
@@ -410,7 +410,7 @@ class EngineTests(unittest.TestCase):
             record(
                 source="tally",
                 bill="KL10000126006400",
-                vas="CHAIN LUBRICATION",
+                vas="CHAIN LUBRICATION (VAS)",
                 labour="259.60",
                 spares="1,293.83",
             )
@@ -447,7 +447,7 @@ class EngineTests(unittest.TestCase):
                 bill="KL10000126006484",
                 labour="914.50",
                 spares="498.99",
-                vas="CHAIN LUBRICATION",
+                vas="CHAIN LUBRICATION (VAS)",
             )
         ]
         result = compare(track, tally)
@@ -790,7 +790,7 @@ class EngineTests(unittest.TestCase):
             bill="HO/SS1819/26-27",
             amount="722",
             voucher_type="SERVICE BILL_GST",
-            ledgers="SULAIMAN - KL 41R 4406, ANTI RUST COATING, DISCOUNT ON LABOUR, CGST, SGST, ROUNDOFF",
+            ledgers="SULAIMAN - KL 41R 4406, ANTI RUST COATING (VAS), DISCOUNT ON LABOUR, CGST, SGST, ROUNDOFF",
             ledamts="722, 680, -68, 55, 55, -0.10",
         )
         result = compare(track, [hirise, service])
@@ -842,7 +842,7 @@ class EngineTests(unittest.TestCase):
             bill="HO/SS1636/26-27",
             amount="1444",
             voucher_type="SERVICE BILL -GST",
-            ledgers="KANNAN-TN 99 Q 1580, Silencer Coating, TEFLON COATING, CGST, SGST",
+            ledgers="KANNAN-TN 99 Q 1580, SILENCER COATING (VAS), TEFLON COATING (VAS), CGST, SGST",
             ledamts="1444, 700, 524.40, 109.80, 109.80",
         )
         result = compare(track, [hirise, service])
@@ -880,7 +880,7 @@ class EngineTests(unittest.TestCase):
                 bill="HO/SS1780/26-27",
                 amount="1180",
                 voucher_type="SERVICE BILL_GST",
-                ledgers="SRUTHY - KL 42V 4885, AMC(SERVICE), CGST, SGST",
+                ledgers="SRUTHY - KL 42V 4885, AMC(SERVICE) (VAS), CGST, SGST",
                 ledamts="1180, 1000, 90, 90",
             ),
             record(
@@ -902,7 +902,7 @@ class EngineTests(unittest.TestCase):
                 bill="HO/SS1819/26-27",
                 amount="722",
                 voucher_type="SERVICE BILL_GST",
-                ledgers="SULAIMAN - KL 41R 4406, ANTI RUST COATING, DISCOUNT ON LABOUR",
+                ledgers="SULAIMAN - KL 41R 4406, ANTI RUST COATING (VAS), DISCOUNT ON LABOUR",
                 ledamts="722, 680, -68",
             ),
         ]
@@ -1457,7 +1457,7 @@ class EngineTests(unittest.TestCase):
                 bill="HO/SS1819/26-27",
                 amount="722",
                 voucher_type="SERVICE BILL_GST",
-                ledgers="SULAIMAN - KL 41R 4406, ANTI RUST COATING",
+                ledgers="SULAIMAN - KL 41R 4406, ANTI RUST COATING (VAS)",
                 ledamts="722, 680",
             ),
         ]
@@ -1550,7 +1550,7 @@ class EngineTests(unittest.TestCase):
             bill="HO/SS1447/26-27",
             amount="1,180.00",
             voucher_type="SERVICE BILL -GST",
-            ledgers="SILVY - KL 07CU 4294, AMC(SERVICE), CGST, SGST",
+            ledgers="SILVY - KL 07CU 4294, AMC(SERVICE) (VAS), CGST, SGST",
             ledamts="1180, 1000, 90, 90",
         )
         result = compare(track, [hirise, service])
@@ -1634,7 +1634,7 @@ class EngineTests(unittest.TestCase):
             <VCHNO>HO/SS1447/26-27</VCHNO>
             <PARTY>SILVY - KL 07CU 4294</PARTY>
             <VCHTYPE>SERVICE BILL -GST</VCHTYPE>
-            <LEDGERS>SILVY - KL 07CU 4294, AMC(SERVICE), CGST, SGST</LEDGERS>
+            <LEDGERS>SILVY - KL 07CU 4294, AMC(SERVICE) (VAS), CGST, SGST</LEDGERS>
             <LEDAMTS>1180, 1000, 90, 90</LEDAMTS>
           </BILL>
           <BILL>
@@ -1643,7 +1643,7 @@ class EngineTests(unittest.TestCase):
             <PARTY>SILVY - KL 07CU 4294</PARTY>
             <VCHTYPE>SERVICE BILL -GST</VCHTYPE>
             <CANCELLED>Yes</CANCELLED>
-            <LEDGERS>SILVY - KL 07CU 4294, ANTI RUST COATING</LEDGERS>
+            <LEDGERS>SILVY - KL 07CU 4294, ANTI RUST COATING (VAS)</LEDGERS>
             <LEDAMTS>722, 680</LEDAMTS>
           </BILL>
         </BILLS>"""

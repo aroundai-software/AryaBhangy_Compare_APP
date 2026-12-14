@@ -202,8 +202,11 @@ class CompareController extends ChangeNotifier {
   final Set<String> _vasRemoveInFlight = {};
   int _vasClientSeq = 0;
   Timer? _vasLoadTimer;
+  Timer? _vasRefreshNoteTimer;
+  bool _vasAwaitingRefreshNote = false;
   DateTime? _vasLastRemoteLoad;
   static const _vasFreshFor = Duration(minutes: 2);
+  static const vasListUpdatedNote = 'List updated just now.';
   List<String> vasLedgerWords = const [];
   String vasLedgerNote = '';
   Set<String> draftVoucherTypes = {};
@@ -304,6 +307,7 @@ class CompareController extends ChangeNotifier {
 
   Future<void> disposeBridge() async {
     _clearVasLoadTimer();
+    _clearVasRefreshNoteTimer();
     await _bridge.stop();
   }
 
@@ -558,6 +562,7 @@ class CompareController extends ChangeNotifier {
         ? 'Writing ${rows.length} job cards to the Tracksheet…'
         : 'Writing JC $targetCard to the Tracksheet…';
     notifyListeners();
+    final runVouchers = result?.vouchers ?? const <VoucherRowView>[];
     _bridge.send({
       'cmd': 'tracksheet.write',
       'website': website.trim(),
@@ -584,6 +589,9 @@ class CompareController extends ChangeNotifier {
             'bill_date': row.tallyWhen,
             'sheet_row_id': row.sheetRowId,
           },
+      ],
+      'vouchers': [
+        for (final voucher in runVouchers) voucher.toJson(),
       ],
     });
   }
@@ -655,15 +663,38 @@ class CompareController extends ChangeNotifier {
     // First open and Refresh both show busy; quiet background skips stay quiet.
     if (!vasLedgersReady || force) {
       loadingVasLedgers = true;
+      if (force && vasLedgersReady) {
+        _vasAwaitingRefreshNote = true;
+        _clearVasRefreshNoteTimer();
+        if (vasLedgerNote == vasListUpdatedNote) {
+          vasLedgerNote = '';
+        }
+      }
       _vasLoadTimer?.cancel();
       _vasLoadTimer = Timer(const Duration(seconds: 8), _onVasLoadTimedOut);
       notifyListeners();
     }
-    _bridge.send(const {'cmd': 'vas_ledgers.load', 'action': 'list'});
+    try {
+      _bridge.send(const {'cmd': 'vas_ledgers.load', 'action': 'list'});
+    } on StateError catch (_) {
+      // Worker not up yet (tests, brief restart) — unlock the page, don't crash UI.
+      _vasAwaitingRefreshNote = false;
+      _clearVasLoadTimer();
+      loadingVasLedgers = false;
+      if (!vasLedgersReady) {
+        vasLedgersReady = true;
+        if (vasLedgerNote.trim().isEmpty) {
+          vasLedgerNote =
+              'Showing the last downloaded list. The shared list could not be reached.';
+        }
+      }
+      notifyListeners();
+    }
   }
 
   void _onVasLoadTimedOut() {
     _vasLoadTimer = null;
+    _vasAwaitingRefreshNote = false;
     if (!loadingVasLedgers && vasLedgersReady) {
       return;
     }
@@ -679,6 +710,22 @@ class CompareController extends ChangeNotifier {
   void _clearVasLoadTimer() {
     _vasLoadTimer?.cancel();
     _vasLoadTimer = null;
+  }
+
+  void _clearVasRefreshNoteTimer() {
+    _vasRefreshNoteTimer?.cancel();
+    _vasRefreshNoteTimer = null;
+  }
+
+  void _scheduleVasRefreshNoteClear() {
+    _clearVasRefreshNoteTimer();
+    _vasRefreshNoteTimer = Timer(const Duration(seconds: 3), () {
+      _vasRefreshNoteTimer = null;
+      if (vasLedgerNote == vasListUpdatedNote) {
+        vasLedgerNote = '';
+        notifyListeners();
+      }
+    });
   }
 
   /// Empty text or a ledger already on the list. Null when Save can go ahead.
@@ -1152,26 +1199,55 @@ class CompareController extends ChangeNotifier {
     _persistSettings();
   }
 
-  void saveExcel(String path) {
-    if (result == null) {
+  Future<void> saveExcel(String path) async {
+    final view = result;
+    if (view == null) {
       lastError = 'Run compare before exporting Excel.';
       notifyListeners();
       return;
     }
     status = 'Writing Excel…';
+    lastError = null;
     notifyListeners();
-    _bridge.send({'cmd': 'report.save', 'path': path});
+    try {
+      // Persist so the worker can read the file; do not rely on worker memory
+      // (empty after app restart) or a huge stdin JSON line.
+      await _store.save(view);
+      final snapshotPath = await _store.lastCompareFilePath();
+      _bridge.send({
+        'cmd': 'report.save',
+        'path': path,
+        'snapshot_path': snapshotPath,
+      });
+    } catch (error) {
+      lastError = 'Could not prepare Excel export: $error';
+      status = lastError!;
+      notifyListeners();
+    }
   }
 
-  void saveExcelFromSnapshot(String path, CompareResultView snapshot) {
+  Future<void> saveExcelFromSnapshot(
+    String path,
+    CompareResultView snapshot, {
+    String? snapshotPath,
+  }) async {
     status = 'Writing Excel…';
     lastError = null;
     notifyListeners();
-    _bridge.send({
-      'cmd': 'report.save',
-      'path': path,
-      'snapshot': snapshot.toJson(),
-    });
+    try {
+      final filePath = (snapshotPath != null && snapshotPath.trim().isNotEmpty)
+          ? snapshotPath.trim()
+          : await _store.writeExportSnapshot(snapshot);
+      _bridge.send({
+        'cmd': 'report.save',
+        'path': path,
+        'snapshot_path': filePath,
+      });
+    } catch (error) {
+      lastError = 'Could not prepare Excel export: $error';
+      status = lastError!;
+      notifyListeners();
+    }
   }
 
   String formatDate(DateTime value) => _uiDate.format(value);
@@ -1257,8 +1333,19 @@ class CompareController extends ChangeNotifier {
             '$timingNote';
         _persist(view);
         break;
+      case 'report.progress':
+        final label = (event['label'] ?? 'Excel').toString();
+        final done = event['done'];
+        final total = event['total'];
+        if (done != null && total != null) {
+          status = 'Writing Excel… $label ($done / $total)';
+        } else {
+          status = 'Writing Excel… $label';
+        }
+        break;
       case 'report.saved':
         status = 'Excel saved: ${event['path']}';
+        lastError = null;
         break;
       case 'tracksheet.written':
         writing = false;
@@ -1278,17 +1365,35 @@ class CompareController extends ChangeNotifier {
         final failed = event['failed'];
         final failedCount = failed is List ? failed.length : 0;
         final updated = event['updated'] ?? 0;
-        if (failedCount == 0) {
+        final vouchersUpdated = event['vouchers_updated'] ?? 0;
+        final vouchersFailed = event['vouchers_failed'];
+        final vouchersFailedCount =
+            vouchersFailed is List ? vouchersFailed.length : 0;
+        final voucherBit = vouchersUpdated == 0 && vouchersFailedCount == 0
+            ? ''
+            : vouchersFailedCount == 0
+                ? ' Tally Vouchers: $vouchersUpdated.'
+                : ' Tally Vouchers: $vouchersUpdated ok, $vouchersFailedCount failed.';
+        if (failedCount == 0 && vouchersFailedCount == 0) {
           lastError = null;
-          writeStatus = 'Wrote $updated job card row(s) on the Tracksheet.';
+          writeStatus =
+              'Wrote $updated job card row(s) on the Tracksheet.$voucherBit';
           status = writeStatus;
         } else {
           var detail = '';
           if (failed is List && failed.isNotEmpty && failed.first is Map) {
             final first = failed.first as Map;
             detail = '${first['job_card'] ?? ''} ${first['error'] ?? ''}'.trim();
+          } else if (vouchersFailed is List &&
+              vouchersFailed.isNotEmpty &&
+              vouchersFailed.first is Map) {
+            final first = vouchersFailed.first as Map;
+            detail =
+                '${first['voucher_number'] ?? ''} ${first['error'] ?? ''}'.trim();
           }
-          lastError = 'Wrote $updated. $failedCount could not be written. $detail'.trim();
+          lastError =
+              'Wrote $updated. $failedCount job card(s) failed.$voucherBit $detail'
+                  .trim();
           writeStatus = lastError!;
           status = writeStatus;
         }
@@ -1388,6 +1493,13 @@ class CompareController extends ChangeNotifier {
         final words = _textList(event['words']);
         if (words.isNotEmpty) {
           vasLedgerWords = words;
+        }
+        if (_vasAwaitingRefreshNote) {
+          _vasAwaitingRefreshNote = false;
+          if (note.isEmpty) {
+            vasLedgerNote = vasListUpdatedNote;
+            _scheduleVasRefreshNoteClear();
+          }
         }
         break;
       case 'settings.checked':

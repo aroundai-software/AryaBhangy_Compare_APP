@@ -1,7 +1,9 @@
 import io
 import json
+import tempfile
 import unittest
 from datetime import date, timedelta
+from pathlib import Path
 from unittest import mock
 
 from compare.engine import ADDED, CHECK, REMOVED, compare
@@ -187,6 +189,63 @@ class WriteVehicleMismatchTests(unittest.TestCase):
         row = {"vehicle": "KL07AW0728", "reason": "Ready to fill.", "bill": "5550"}
         self.assertEqual(_sheet_vehicle(row), "KL07AW0728")
         self.assertEqual(_write_bill(row), "5550")
+
+
+class ReportSaveTests(unittest.TestCase):
+    def test_report_save_reads_snapshot_path_without_worker_memory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            snapshot = Path(folder) / "last_compare.json"
+            out = Path(folder) / "out.xlsx"
+            snapshot.write_text(
+                json.dumps(
+                    {
+                        "company": "Arya Bhangy Motors, Aluva - (2025-2026)",
+                        "branch": "Aluva",
+                        "from": "2026-10-01",
+                        "to": "2026-10-15",
+                        "saved_at": "2026-12-14T10:00:00",
+                        "rows": [
+                            {
+                                "mark": ADDED,
+                                "job_card": "007194",
+                                "vehicle": "KL41W6899",
+                                "reason": "Add VAS",
+                                "sheet_vas": "Chain Lube",
+                                "tally_vas": "Chain Lube",
+                            }
+                        ],
+                        "vouchers": [
+                            {
+                                "voucher_number": "KL10000126006400",
+                                "when": "10 Nov 2026",
+                                "job_card": "007194",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            command = json.dumps(
+                {
+                    "cmd": "report.save",
+                    "path": str(out),
+                    "snapshot_path": str(snapshot),
+                }
+            )
+            fake = FakeIO([command, '{"cmd":"shutdown"}'])
+            worker = Worker(stdin=fake.stdin, stdout=fake.stdout)
+            self.assertIsNone(worker._last_result)
+            with mock.patch.object(worker, "_watch_tally", lambda: None):
+                worker.run()
+            events = fake.events()
+            kinds = [event["event"] for event in events]
+            self.assertIn("report.progress", kinds)
+            self.assertIn("report.saved", kinds)
+            self.assertTrue(out.exists())
+            self.assertEqual(
+                next(event for event in events if event["event"] == "report.saved")["path"],
+                str(out),
+            )
 
 
 if __name__ == "__main__":

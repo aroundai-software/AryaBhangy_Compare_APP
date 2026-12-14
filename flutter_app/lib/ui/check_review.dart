@@ -1415,3 +1415,197 @@ class _Side extends StatelessWidget {
     );
   }
 }
+
+/// Separate list for Claim Bill-Labour / Claim Bill-Parts (not Job Cards).
+class ClaimBillsPanel extends StatelessWidget {
+  const ClaimBillsPanel({super.key, required this.vouchers});
+
+  final List<VoucherRowView> vouchers;
+
+  static const _columnWidths = {
+    0: FlexColumnWidth(1.3),
+    1: FlexColumnWidth(0.9),
+    2: FlexColumnWidth(1.3),
+    3: FlexColumnWidth(1.6),
+    4: FlexColumnWidth(0.85),
+    5: FlexColumnWidth(0.85),
+    6: FlexColumnWidth(1.0),
+  };
+
+  static const _headers = [
+    'Voucher',
+    'Date',
+    'Voucher type',
+    'Insurer',
+    'Labour',
+    'Spares',
+    'Status',
+  ];
+
+  static String _money(double value) {
+    if (value == 0) {
+      return '—';
+    }
+    if ((value - value.roundToDouble()).abs() < 0.005) {
+      return value.round().toString().replaceAllMapped(
+            RegExp(r'(\d)(?=(\d{3})+$)'),
+            (m) => '${m[1]},',
+          );
+    }
+    return value.toStringAsFixed(2).replaceAllMapped(
+          RegExp(r'(\d)(?=(\d{3})+\.)'),
+          (m) => '${m[1]},',
+        );
+  }
+
+  static List<String> _cells(VoucherRowView row) => [
+        row.voucherNumber,
+        row.when,
+        row.voucherType.isEmpty ? '—' : row.voucherType,
+        row.customer,
+        row.labour.isEmpty ? '—' : row.labour,
+        row.spares.isEmpty ? '—' : row.spares,
+        row.status.isEmpty ? '—' : row.status,
+      ];
+
+  static Widget _cell(
+    String value, {
+    required bool header,
+  }) {
+    final padded = Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: 8,
+        vertical: header ? 10 : 8,
+      ),
+      child: Text(
+        value,
+        style: TextStyle(
+          color: header ? tsGreen : tsInk,
+          fontWeight: header ? FontWeight.w700 : FontWeight.w400,
+          fontSize: 12,
+          height: header ? null : 1.3,
+        ),
+      ),
+    );
+    // Right-click Copy like other screens. Do not use fill: true here —
+    // Table cells get unbounded height and SizedBox.expand would crash.
+    return Copyable(copyText: value, child: padded);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final claims = claimBillRows(vouchers);
+    var labourTotal = 0.0;
+    var sparesTotal = 0.0;
+    var billTotal = 0.0;
+    for (final row in claims) {
+      labourTotal += parseMoneyDisplay(row.labour);
+      sparesTotal += parseMoneyDisplay(row.spares);
+      billTotal += parseMoneyDisplay(row.total);
+    }
+    if (claims.isEmpty) {
+      return const Center(
+        child: Text(
+          'No claim bills in this compare.',
+          style: TextStyle(color: tsMuted, fontSize: 14),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: tsWhite,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: tsLine),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Table(
+                      border: const TableBorder(
+                        bottom: BorderSide(color: tsLine),
+                        verticalInside: BorderSide(color: tsLine),
+                      ),
+                      columnWidths: _columnWidths,
+                      defaultVerticalAlignment:
+                          TableCellVerticalAlignment.middle,
+                      children: [
+                        TableRow(
+                          decoration: const BoxDecoration(color: tsGreenSoft),
+                          children: [
+                            for (final label in _headers)
+                              _cell(label, header: true),
+                          ],
+                        ),
+                      ],
+                    ),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Table(
+                          border: const TableBorder(
+                            horizontalInside: BorderSide(color: tsLine),
+                            verticalInside: BorderSide(color: tsLine),
+                          ),
+                          columnWidths: _columnWidths,
+                          defaultVerticalAlignment:
+                              TableCellVerticalAlignment.middle,
+                          children: [
+                            for (var i = 0; i < claims.length; i++)
+                              TableRow(
+                                decoration: BoxDecoration(
+                                  color: i.isOdd ? tsBg : tsWhite,
+                                ),
+                                children: [
+                                  for (final value in _cells(claims[i]))
+                                    _cell(value, header: false),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          decoration: const BoxDecoration(
+            color: tsWhite,
+            border: Border(top: BorderSide(color: tsLine)),
+          ),
+          child: Row(
+            children: [
+              Text(
+                '${claims.length} claim bill${claims.length == 1 ? '' : 's'}',
+                style: const TextStyle(
+                  color: tsMuted,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                'Labour ${_money(labourTotal)}   Spares ${_money(sparesTotal)}   Total ${_money(billTotal)}',
+                style: const TextStyle(
+                  color: tsInk,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

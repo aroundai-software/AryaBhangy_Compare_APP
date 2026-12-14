@@ -154,6 +154,54 @@ class NearMatchTests(unittest.TestCase):
         result = compare([card], [bill])
         self.assertEqual(result.outcomes[0].suggest_job_card, "")
 
+    def test_narration_customer_can_unlock_a_possible_match(self):
+        bill = tally(
+            job_card="005663",
+            vehicle="KL41N8406",
+            customer="THE NATIONAL COUNCIL OF YMCASOFINDIA",
+            narration=(
+                "Jobcard.No :JC-KL100001-02-2627-005663, "
+                "Jobcard.Date :23-Sep-26, Vehicle Model :ACTIVA, "
+                "Customer Name :YMCA ALUVA PROJECT"
+            ),
+            on=date(2026, 9, 23),
+        )
+        card = record(
+            job_card="005473",
+            vehicle="KL41N8406",
+            customer="YMCA ALUVA PROJECT",
+            on=date(2026, 9, 18),
+            sheet_row_id=5,
+        )
+        result = compare([card], [bill])
+        outcome = result.outcomes[0]
+        self.assertEqual(outcome.mark, CHECK)
+        self.assertEqual(outcome.suggest_job_card, "005473")
+        self.assertEqual(outcome.suggest_vehicle, "KL41N8406")
+        self.assertIn("Possible match: JC 005473, KL41N8406, same vehicle, 5 days apart.", outcome.reason)
+        self.assertNotIn("customer names differ", outcome.reason)
+
+    def test_same_vehicle_last_resort_when_names_differ(self):
+        bill = tally(
+            job_card="006853",
+            vehicle="KL41R2932",
+            customer="INCHEON MOTORS PRIVATE LIMITED",
+            on=date(2026, 10, 29),
+        )
+        card = record(
+            job_card="006886",
+            vehicle="KL41R2932",
+            customer="DIRECTOR",
+            on=date(2026, 10, 30),
+            sheet_row_id=9,
+        )
+        result = compare([card], [bill])
+        outcome = result.outcomes[0]
+        self.assertEqual(outcome.mark, CHECK)
+        self.assertEqual(outcome.suggest_job_card, "006886")
+        self.assertIn("Possible match: JC 006886, KL41R2932, same vehicle, 1 day apart.", outcome.reason)
+        self.assertIn("The customer names differ.", outcome.reason)
+
     def test_same_last_4_digits_within_45_days_is_a_suggestion(self):
         bill = tally(job_card="006853", vehicle="KL41R2932", on=date(2026, 10, 29))
         card = record(job_card="006886", vehicle="KL07R2932", on=date(2026, 10, 30))

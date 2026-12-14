@@ -95,9 +95,14 @@ class VoucherRow:
     voucher_type: str = ""
     job_card_row: str = ""
     total: str = ""
+    customer: str = ""
     ledgers: str = ""
     status: str = ""
     read_at: str = ""
+    # Baserow Tally Vouchers (880): matched Job Cards row id; blank when none.
+    matched_sheet_row_id: int = 0
+    # Baserow Ledger Lines: one "name | amount" per line (Excel keeps `ledgers`).
+    ledger_lines: str = ""
 
 
 @dataclass

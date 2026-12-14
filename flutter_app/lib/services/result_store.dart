@@ -67,6 +67,28 @@ class ResultStore {
     return File(p.join(root.path, 'last_compare.json'));
   }
 
+  /// Absolute path of the last compare JSON (may not exist yet).
+  Future<String> lastCompareFilePath() async {
+    return (await _lastFile()).path;
+  }
+
+  /// Absolute path of one history run JSON.
+  Future<String> historyFilePath(String id) async {
+    final dir = await _historyDir();
+    return p.join(dir.path, '$id.json');
+  }
+
+  /// Write a compare payload for Excel export without sending it on stdin.
+  Future<String> writeExportSnapshot(CompareResultView result) async {
+    final root = await _rootDir();
+    final file = File(p.join(root.path, 'export_snapshot.json'));
+    await file.writeAsString(
+      jsonEncode(result.toJson()),
+      flush: true,
+    );
+    return file.path;
+  }
+
   Future<File> _writtenFile() async {
     final root = await _rootDir();
     return File(p.join(root.path, 'written_keys.json'));

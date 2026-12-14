@@ -30,7 +30,7 @@ pdfmetrics.registerFontFamily(
     boldItalic="TimesNewRoman-Bold",
 )
 
-OUT = Path(__file__).resolve().parent / "Aryabhangy_Compare_Guide_3.0.2.pdf"
+OUT = Path(__file__).resolve().parent / "Aryabhangy_Compare_Guide_3.1.0.pdf"
 
 PAGE_W, PAGE_H = A4
 LEFT = 20 * mm
@@ -267,7 +267,7 @@ def reason_table():
 def story():
     flow = [
         P("Reconix and the demo Tracksheet", "title"),
-        P("Version 3.0.2", "version"),
+        P("Version 3.1.0", "version"),
         P(
             "Do these steps in this order the first time. After that, Tally’s ODBC setting stays. "
             "Each day, start from “Bring the latest job cards into the demo”."

@@ -31,31 +31,46 @@ _SKIP_LEDGERS = (
     "ROUND",
 )
 
-# Full Tally ledger name -> the Tracksheet VAS option. Match is the whole name.
-# Capitals and extra spaces are ignored. A shorter name must not match a longer one.
-_VAS_LEDGERS = (
-    ("AMC(SERVICE)", "AMC"),
-    # Angamaly's service bill uses the short ledger name.
-    ("AMC", "AMC"),
-    ("TEFLON COATING", "Teflon"),
-    ("TEFLON COATING (RG)", "Teflon (Outside)"),
-    ("BOTTOM PAINTING", "Bottom Painting"),
-    ("DECARBONISHING", "Decarbonising"),
-    ("CHAIN LUBRICATION", "Chain Lube"),
-    ("CHAIN LUBE", "Chain Lube"),
-    ("ARM GREASING", "Pivot Arm Greasing"),
-    ("FULL PAINTING", "Full Painting"),
-    ("VAS INJECTOR CLEANING", "Injector Cleaning"),
-    ("ANTI RUST COATING", "Anti-Rust"),
-    ("ANTI RUST COATING (RG)", "Anti-Rust (Outside)"),
-    ("FORK REPAIR", "Fork Oil Change"),
-    ("CARBURATOR OVERALLING", "Carburetor Overhaul"),
-    ("Silencer Coating", "Silencer Coating"),
-    ("BATTERY CHARGE", "Battery"),
-    ("TYRE FITTING", "Tyre"),
-    ("QUICK DC SERVICE", "Quick DC"),
-    ("EXTENDED WARRANTY PLUS", "EW+"),
-)
+# Active Tally ledger -> Tracksheet VAS map. Compare loads this from the shared
+# list (or the seed defaults) before a run. Unit tests keep the seed defaults.
+_active_vas_ledgers = None
+
+
+def use_vas_ledgers(pairs) -> None:
+    """Replace the ledger map Compare uses for this process.
+
+    Pass None to clear the override and fall back to the seed defaults.
+    """
+    global _active_vas_ledgers
+    if pairs is None:
+        _active_vas_ledgers = None
+        return
+    cleaned = []
+    seen = set()
+    for item in pairs:
+        if isinstance(item, dict):
+            ledger = str(item.get("ledger_name") or "").strip()
+            word = str(item.get("vas_name") or "").strip()
+        else:
+            ledger = str(item[0] or "").strip()
+            word = str(item[1] or "").strip()
+        if not ledger or not word:
+            continue
+        key = re.sub(r"\s+", " ", ledger).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append((ledger, word))
+    _active_vas_ledgers = tuple(cleaned)
+
+
+def _vas_ledger_pairs():
+    if _active_vas_ledgers is not None:
+        return _active_vas_ledgers
+    from compare.vas_ledgers import DEFAULT_VAS_LEDGERS
+
+    return DEFAULT_VAS_LEDGERS
+
 
 # These amounts are labour. They are never written to the VAS field.
 _LABOUR_ONLY_LEDGERS = (
@@ -579,6 +594,19 @@ def _is_service_gst_line(name) -> bool:
     return "SERVICE-GST" in folded or "SERVICE GST" in folded
 
 
+def _is_parts_sales_line(name) -> bool:
+    """Parts sales ledger used on claim-parts (and some counter) bills.
+
+    Same role as SERVICE-GST: pre-tax spares, not labour.
+    """
+    folded = _folded_ledger(name)
+    if "GST-SALES-PARTS" in folded or "GST SALES PARTS" in folded:
+        return True
+    if "SALES-PARTS" in folded or "SALES PARTS" in folded:
+        return True
+    return False
+
+
 def _is_round_or_adjust(name) -> bool:
     folded = _folded_ledger(name)
     if "ROUND" in folded:
@@ -654,7 +682,7 @@ def _is_named_party(name, party_name) -> bool:
 def _ledger_tables():
     by_ledger = {}
     option_by_fold = {}
-    for ledger, option in _VAS_LEDGERS:
+    for ledger, option in _vas_ledger_pairs():
         by_ledger[_folded_ledger(ledger)] = option
         option_by_fold[_folded_ledger(option)] = option
     staff_by_fold = {_folded_ledger(word): word for word in _STAFF_VAS}
@@ -685,13 +713,13 @@ def _option_for_token(token):
 def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name="") -> dict:
     """Pre-tax labour and spares, with-tax total, and column C words for one bill.
 
-    Spares are SERVICE-GST before tax. The customer line is the total, tax
-    included. Labour is a labour charge, Paid Service, a mapped ledger, a
-    Not VAS ledger, or a discount. Voucher type does not change this split.
-    A nonzero ledger that is not in the table is added to labour and is not a
-    VAS word. A ledger with no vehicle number is the customer total when its
-    amount equals the rest of the bill. A ledger list whose names do not line
-    up with its amounts is unreadable and is not guessed.
+    Spares are SERVICE-GST / GST-SALES-PARTS before tax. The customer line is
+    the total, tax included. Labour is a labour charge, Paid Service, a mapped
+    ledger, a Not VAS ledger, or a discount. A nonzero ledger that is not in
+    the table is added to labour and is not a VAS word. A ledger with no
+    vehicle number is the customer total when its amount equals the rest of
+    the bill. A ledger list whose names do not line up with its amounts is
+    unreadable and is not guessed.
     """
     del service_bill
     empty = {
@@ -731,7 +759,7 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
             if amount:
                 total = max(total, abs(amount))
             continue
-        if _is_service_gst_line(name):
+        if _is_service_gst_line(name) or _is_parts_sales_line(name):
             if amount:
                 spares += abs(amount)
             continue
@@ -782,6 +810,31 @@ def ledger_fill_parts(ledgers_text, ledamts_text, service_bill=False, party_name
     }
 
 
+def apply_claim_parts_bucket(parts: dict, ledgers_text) -> dict:
+    """On Claim Bill-Parts, put pre-tax charge in Spares when it is not labour.
+
+    GST-SALES-PARTS is already spares. This covers other sales/charge ledgers
+    that would otherwise land in Labour because voucher type is ignored in the
+    main split. Explicit labour / Paid Service lines stay in Labour.
+    """
+    if not parts or parts.get("unreadable"):
+        return parts
+    labour = float(parts.get("labour") or 0)
+    spares = float(parts.get("spares") or 0)
+    if spares or not labour:
+        return parts
+    labour_only = _ledger_tables()[3]
+    for name in split_name_list(ledgers_text):
+        if _is_labour_charge(name) or _is_paid_service(name):
+            return parts
+        if _folded_ledger(name) in labour_only:
+            return parts
+    out = dict(parts)
+    out["spares"] = round(labour, 2)
+    out["labour"] = 0.0
+    return out
+
+
 def is_vas_name(name: str) -> bool:
     folded = " ".join(as_text(name).upper().split())
     if not folded:
@@ -817,6 +870,68 @@ def is_party_or_sales(name: str) -> bool:
     if _party_line(name):
         return True
     return False
+
+
+def _is_display_noise_ledger(name) -> bool:
+    """CGST / SGST / ROUNDOFF / sales ledgers — hidden on Excel and Baserow lines."""
+    return (
+        _is_gst_line(name)
+        or _is_service_gst_line(name)
+        or _is_parts_sales_line(name)
+        or _is_round_or_adjust(name)
+    )
+
+
+def voucher_customer_and_ledgers(ledgers_text, party_name="") -> tuple[str, str]:
+    """Split Tally ledgers for the Excel Vouchers sheet.
+
+    Customer name is the party line (e.g. ``YADHU - KL 24U 3793``).
+    Ledger Lines keep the real bill ledgers and drop CGST / SGST / ROUNDOFF,
+    SERVICE-GST / GST-SALES-PARTS (sales ledgers), and Output-/Adjust noise.
+    """
+    customer = ""
+    kept = []
+    for name in split_name_list(ledgers_text):
+        text = as_text(name).strip()
+        if not text:
+            continue
+        if _is_display_noise_ledger(text):
+            continue
+        if _party_line(text):
+            if not customer:
+                customer = text
+            continue
+        kept.append(text)
+    if not customer:
+        customer = as_text(party_name).strip()
+    return customer, ", ".join(kept)
+
+
+def voucher_ledger_lines(ledgers_text, ledamts_text, party_name="") -> str:
+    """Baserow Ledger Lines: one ``name | amount`` per line.
+
+    Same noise filter as Excel (tax / round-off / sales ledgers / party line).
+    Amounts come from the paired Tally ledamts list.
+    """
+    customer = ""
+    lines = []
+    for name, amount in pair_ledgers(ledgers_text, ledamts_text):
+        text = as_text(name).strip()
+        if not text:
+            continue
+        if _is_display_noise_ledger(text):
+            continue
+        if _party_line(text):
+            if not customer:
+                customer = text
+            continue
+        if _is_named_party(text, party_name) and not customer:
+            # Insurer / party without a vehicle stays out of ledger lines.
+            customer = text
+            continue
+        amt = format_money(abs(amount)) if amount else "0"
+        lines.append(f"{text} | {amt}")
+    return "\n".join(lines)
 
 
 def classify_voucher(items_text, ledgers_text, ledamts_text, party_name="") -> dict:
@@ -1021,37 +1136,42 @@ def vas_text_matches(card_vas, decision) -> bool:
     return set(decision["proposed"]) == set(decision["card_words"])
 
 
+def _vas_compare_key(part) -> str:
+    """Fold a VAS token to the key used for missing/extra checks."""
+    word, _ = _option_for_token(part)
+    if word:
+        return _folded_ledger(word)
+    folded = " ".join(as_text(part).upper().split())
+    if not folded:
+        return ""
+    # light normalisation for Chain Lube / CHAIN LUBRICATION
+    return folded.replace("CHAIN LUBRICATION", "CHAIN LUBE").replace("CHAINLUBE", "CHAIN LUBE")
+
+
 def vas_keys(value) -> set:
     keys = set()
     for part in split_csv_list(value):
-        folded = " ".join(part.upper().split())
-        if not folded:
-            continue
-        # light normalisation for Chain Lube / CHAIN LUBRICATION
-        folded = folded.replace("CHAIN LUBRICATION", "CHAIN LUBE").replace("CHAINLUBE", "CHAIN LUBE")
-        keys.add(folded)
+        key = _vas_compare_key(part)
+        if key:
+            keys.add(key)
     return keys
 
 
 def vas_missing(track_vas, tally_vas) -> list:
     track = vas_keys(track_vas)
-    tally = vas_keys(tally_vas)
     missing = []
     for part in split_csv_list(tally_vas):
-        key = " ".join(part.upper().split())
-        key = key.replace("CHAIN LUBRICATION", "CHAIN LUBE").replace("CHAINLUBE", "CHAIN LUBE")
+        key = _vas_compare_key(part)
         if key and key not in track and part not in missing:
             missing.append(part)
     return missing
 
 
 def vas_extra(track_vas, tally_vas) -> list:
-    track = vas_keys(track_vas)
     tally = vas_keys(tally_vas)
     extras = []
     for part in split_csv_list(track_vas):
-        key = " ".join(part.upper().split())
-        key = key.replace("CHAIN LUBRICATION", "CHAIN LUBE").replace("CHAINLUBE", "CHAIN LUBE")
+        key = _vas_compare_key(part)
         if key and key not in tally and part not in extras:
             extras.append(part)
     return extras

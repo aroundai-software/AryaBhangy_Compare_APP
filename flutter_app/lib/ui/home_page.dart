@@ -422,7 +422,7 @@ class _CompareAftermath extends StatelessWidget {
     if (path == null || path.isEmpty) {
       return;
     }
-    controller.saveExcel(path);
+    await controller.saveExcel(path);
   }
 }
 
