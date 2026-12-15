@@ -1529,6 +1529,8 @@ class CompareController extends ChangeNotifier {
             keys.isNotEmpty) {
           // ignore: unawaited_futures
           _store.saveWrittenVoucherKeys(writtenFor, Set<String>.from(keys));
+        }
+        final label = event['claims_only'] == true ? 'claim bill(s)' : 'voucher(s)';
         if (failedCount == 0) {
           lastError = null;
           writeStatus = 'Wrote $updated $label to Tally Vouchers.';
@@ -1728,10 +1730,10 @@ class CompareController extends ChangeNotifier {
         }
         if (pendingVouchers != null && pendingVouchers.isNotEmpty) {
           writtenVouchersByRun[writtenFor] = pendingVouchers;
+          await _store.saveWrittenVoucherKeys(writtenFor, pendingVouchers);
         }
       }
       final stamped = await _store.load();
-          await _store.saveWrittenVoucherKeys(writtenFor, pendingVouchers);
       if (stamped != null) {
         result = stamped;
       }
