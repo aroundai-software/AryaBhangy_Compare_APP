@@ -248,5 +248,114 @@ class ReportSaveTests(unittest.TestCase):
             )
 
 
+class TracksheetWriteSplitTests(unittest.TestCase):
+    def test_write_cards_does_not_call_voucher_write(self):
+        command = json.dumps(
+            {
+                "cmd": "tracksheet.write",
+                "website": "https://demo.example.com",
+                "allow_practice_save": True,
+                "rows": [
+                    {
+                        "key": "007194|KL41W6899",
+                        "job_card": "007194",
+                        "vehicle": "KL41W6899",
+                        "bill": "6400",
+                        "labour": "100",
+                        "spares": "50",
+                        "total": "177",
+                        "vas": "",
+                        "sheet_row_id": 1,
+                    }
+                ],
+                "vouchers": [
+                    {
+                        "voucher_number": "V1",
+                        "branch": "Aluva",
+                        "when": "10 Nov 2026",
+                    }
+                ],
+            }
+        )
+        fake = FakeIO([command, '{"cmd":"shutdown"}'])
+        worker = Worker(stdin=fake.stdin, stdout=fake.stdout)
+        with mock.patch.object(worker, "_watch_tally", lambda: None):
+            with mock.patch("compare.worker.apply_website", return_value="https://demo.example.com"):
+                with mock.patch("compare.worker.confirm_site", return_value=True):
+                    with mock.patch("compare.worker.can_save_site", return_value=True):
+                        with mock.patch(
+                            "compare.worker.write_practice_cards",
+                            return_value={
+                                "updated": 1,
+                                "results": [{"ok": True, "key": "007194|KL41W6899"}],
+                            },
+                        ) as write_cards:
+                            with mock.patch(
+                                "compare.worker.write_tally_vouchers"
+                            ) as write_vouchers:
+                                worker.run()
+        write_cards.assert_called_once()
+        write_vouchers.assert_not_called()
+        events = [event for event in fake.events() if event["event"] == "tracksheet.written"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["updated"], 1)
+        self.assertNotIn("vouchers_updated", events[0])
+
+    def test_write_vouchers_does_not_call_job_card_write(self):
+        command = json.dumps(
+            {
+                "cmd": "tracksheet.write_vouchers",
+                "website": "https://demo.example.com",
+                "allow_practice_save": True,
+                "claims_only": True,
+                "vouchers": [
+                    {
+                        "voucher_number": "HO/CP/1",
+                        "branch": "Aluva",
+                        "when": "20 Aug 2026",
+                        "voucher_type": "Claim Bill-Labour",
+                        "labour": "100",
+                        "spares": "",
+                        "total": "118",
+                        "status": "Matched",
+                    }
+                ],
+            }
+        )
+        fake = FakeIO([command, '{"cmd":"shutdown"}'])
+        worker = Worker(stdin=fake.stdin, stdout=fake.stdout)
+        with mock.patch.object(worker, "_watch_tally", lambda: None):
+            with mock.patch("compare.worker.apply_website", return_value="https://demo.example.com"):
+                with mock.patch("compare.worker.confirm_site", return_value=True):
+                    with mock.patch("compare.worker.can_save_site", return_value=True):
+                        with mock.patch(
+                            "compare.worker.write_practice_cards"
+                        ) as write_cards:
+                            with mock.patch(
+                                "compare.worker.write_tally_vouchers",
+                                return_value={
+                                    "updated": 1,
+                                    "results": [
+                                        {
+                                            "ok": True,
+                                            "voucher_number": "HO/CP/1",
+                                            "branch": "Aluva",
+                                        }
+                                    ],
+                                },
+                            ) as write_vouchers:
+                                worker.run()
+        write_cards.assert_not_called()
+        write_vouchers.assert_called_once()
+        events = [
+            event
+            for event in fake.events()
+            if event["event"] == "tracksheet.vouchers_written"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["updated"], 1)
+        self.assertTrue(events[0]["claims_only"])
+
+
 if __name__ == "__main__":
     unittest.main()

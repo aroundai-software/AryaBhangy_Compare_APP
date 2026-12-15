@@ -157,7 +157,11 @@ class FillCardsTests(unittest.TestCase):
     def test_live_site_is_never_written(self):
         previous_site = tracksheet_site.SITE
         previous_database = tracksheet_site.DATABASE
+        previous_jc = tracksheet_site.LIVE_JC_TOKEN
+        previous_write = tracksheet_site.LIVE_WRITE_TOKEN
         try:
+            tracksheet_site.LIVE_JC_TOKEN = ""
+            tracksheet_site.LIVE_WRITE_TOKEN = ""
             tracksheet_site.apply_website("https://track.aryabhangymotors.com")
             with self.assertRaises(tracksheet_site.SiteError) as caught:
                 tracksheet_site.write_practice_cards([{"job_card": "007362"}])
@@ -165,7 +169,8 @@ class FillCardsTests(unittest.TestCase):
         finally:
             tracksheet_site.SITE = previous_site
             tracksheet_site.DATABASE = previous_database
-            tracksheet_site.LIVE_WRITE_TOKEN = ""
+            tracksheet_site.LIVE_JC_TOKEN = previous_jc
+            tracksheet_site.LIVE_WRITE_TOKEN = previous_write
 
 
 def _editable_card():

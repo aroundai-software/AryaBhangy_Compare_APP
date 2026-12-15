@@ -1,11 +1,14 @@
 """Read and update job cards on the Aryabhangy tracksheet site.
 
 The website address chooses the site. The hosted demo uses its own save.
-The original Tracksheet updates table 561 when LIVE_WRITE_TOKEN is set.
-That token stays empty until it is placed here. Do not commit a real token.
+The original Tracksheet prefers LIVE_JC_TOKEN for Job Cards (561) read/write,
+and falls back to LIVE_WRITE_TOKEN when the JC token is missing or Baserow
+refuses it. LIVE_WRITE_TOKEN alone updates Tally Vouchers (880). Load both
+from the environment or a local gitignored `.env` — do not commit live tokens.
 """
 
 import json
+import os
 import re
 import time
 import urllib.error
@@ -13,6 +16,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
+from pathlib import Path
 
 from compare.normalize import (
     as_date,
@@ -26,11 +30,41 @@ from compare.normalize import (
 )
 from compare.records import Record
 
+
+def _load_dotenv():
+    """Pull KEY=value lines from a local `.env` when the process env is empty."""
+    candidates = (
+        Path(__file__).resolve().parents[1] / ".env",
+        Path.cwd() / ".env",
+    )
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+        return
+
+
+_load_dotenv()
+
 LIVE_SITE = "https://track.aryabhangymotors.com"
 LIVE_DATABASE = "https://tracksheet.aryabhangymotors.com"
 DEMO_TOKEN = "local-trackdemo-token"
-# Paste the original Tracksheet update token here when it is available.
-LIVE_WRITE_TOKEN = ""
+# Original Job Cards (561) — from env / .env; write when Baserow enables it.
+LIVE_JC_TOKEN = os.environ.get("LIVE_JC_TOKEN", "").strip()
+# Original Tally Vouchers (880) — from env / .env.
+LIVE_WRITE_TOKEN = os.environ.get("LIVE_WRITE_TOKEN", "").strip()
 LIVE_HOSTS = frozenset({"track.aryabhangymotors.com", "tracksheet.aryabhangymotors.com"})
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 SITE = LIVE_SITE
@@ -120,8 +154,48 @@ def is_practice_site(website=None):
     return _is_local_host(origin)
 
 
+def _original_jc_token():
+    return str(LIVE_JC_TOKEN).strip()
+
+
+def _original_voucher_token():
+    return str(LIVE_WRITE_TOKEN).strip()
+
+
+def _jc_api_token():
+    """Token for Job Cards (561): prefer JC token, else the voucher write token."""
+    return _original_jc_token() or _original_voucher_token()
+
+
+def _baserow_table_permission_denied(error):
+    """True when Baserow rejected the token for this table."""
+    if not isinstance(error, urllib.error.HTTPError):
+        return False
+    if error.code in (401, 403):
+        return True
+    try:
+        detail = error.read().decode("utf-8", "replace")
+    except Exception:
+        detail = ""
+    # Body can only be read once; stash for callers that need the message.
+    error._aryabhangy_body = detail  # type: ignore[attr-defined]
+    return "ERROR_NO_PERMISSION_TO_TABLE" in detail or "permission" in detail.lower()
+
+
+def _http_error_detail(error):
+    """HTTPError body, including any body already consumed by permission checks."""
+    cached = getattr(error, "_aryabhangy_body", None)
+    if cached is not None:
+        return str(cached).strip()
+    try:
+        return error.read().decode("utf-8", "replace").strip()
+    except Exception:
+        return ""
+
+
 def _original_write_ready():
-    return bool(str(LIVE_WRITE_TOKEN).strip())
+    """True when any original-site write token is present (JC and/or vouchers)."""
+    return bool(_original_jc_token() or _original_voucher_token())
 
 
 def _is_live_host(website):
@@ -157,6 +231,7 @@ def write_practice_cards(cards, timeout=60):
         headers={
             "Content-Type": "application/json",
             "User-Agent": "AryabhangyCompare",
+            "Authorization": "Token " + DEMO_TOKEN,
         },
         method="POST",
     )
@@ -213,41 +288,48 @@ def write_tally_vouchers(payloads, timeout=60):
 
 
 def _write_demo_tally_vouchers(payloads, timeout):
-    """Practice sink: memory store + optional demo HTTP endpoint."""
+    """Practice sink: memory store + demo /api/local/vouchers (Neon on Vercel)."""
+    """Persist vouchers on the demo Tracksheet. Fail if the site does not save."""
     from compare.tally_vouchers import voucher_upsert_key
 
-    results = []
-    updated = 0
+    target = SITE.rstrip("/")
+    body = json.dumps({"vouchers": payloads}, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        target + "/api/local/vouchers",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "AryabhangyCompare",
+            "Authorization": "Token " + DEMO_TOKEN,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=min(timeout, 15)) as response:
+            remote = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", "replace")
+        message = "The demo Tracksheet refused the voucher update."
+        try:
+            parsed = json.loads(detail)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                message = str(parsed["error"])
+        except json.JSONDecodeError:
+            if detail.strip():
+                message = detail.strip()
+        raise SiteError(message) from error
+    except SiteError:
+        raise
+    except Exception as error:
+        raise SiteError(
+            "The demo Tracksheet did not save the vouchers. Check the site, then try again."
+        ) from error
+    if not isinstance(remote, dict) or "updated" not in remote:
+        raise SiteError("The demo Tracksheet returned an unexpected voucher reply.")
     for payload in payloads:
         key = voucher_upsert_key(payload)
         _demo_voucher_store[key] = dict(payload)
-        updated += 1
-        results.append(
-            {
-                "ok": True,
-                "voucher_number": key[0],
-                "branch": key[1],
-            }
-        )
-    # Best-effort notify the hosted demo; ignore if the route is missing.
-    try:
-        target = SITE.rstrip("/")
-        body = json.dumps({"vouchers": payloads}, ensure_ascii=False).encode("utf-8")
-        request = urllib.request.Request(
-            target + "/api/local/vouchers",
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": "AryabhangyCompare",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(request, timeout=min(timeout, 15)) as response:
-            response.read()
-    except Exception:
-        pass
-    return {"updated": updated, "results": results}
-
+    return remote
 
 def _voucher_field_ids(token, timeout):
     """Resolve Baserow field ids for Voucher Number and Branch on table 880."""
@@ -321,9 +403,9 @@ def _write_original_tally_vouchers(payloads, timeout):
     """Create or PATCH rows on Baserow Tally Vouchers (table 880)."""
     from compare.tally_vouchers import voucher_upsert_key
 
-    if not _original_write_ready():
+    token = _original_voucher_token()
+    if not token:
         raise SiteError(save_blocked_reason())
-    token = str(LIVE_WRITE_TOKEN).strip()
     results = []
     updated = 0
     for payload in payloads:
@@ -385,10 +467,34 @@ def _write_original_tally_vouchers(payloads, timeout):
     return {"updated": updated, "results": results}
 
 
+def _patch_original_card(row_id, payload, token, timeout):
+    """PATCH one Job Cards row with the given Baserow token."""
+    request = urllib.request.Request(
+        f"{DATABASE.rstrip('/')}/api/database/rows/table/{TABLE_ID}/{row_id}/?user_field_names=true",
+        data=payload,
+        headers={
+            "Authorization": "Token " + token,
+            "Content-Type": "application/json",
+            "User-Agent": "AryabhangyCompare",
+        },
+        method="PATCH",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read()
+
+
 def _write_original_cards(cards, timeout):
-    """Update the read row on the original Tracksheet table."""
-    if not _original_write_ready():
+    """Update the read row on the original Tracksheet Job Cards table (561).
+
+    Prefers LIVE_JC_TOKEN; if Baserow refuses that token, retries once with
+    LIVE_WRITE_TOKEN. Same row id and fields either way — never creates a row.
+    """
+    primary = _jc_api_token()
+    if not primary:
         raise SiteError(save_blocked_reason())
+    fallback = _original_voucher_token()
+    if fallback and fallback == primary:
+        fallback = ""
     results = []
     updated = 0
     for card in cards or []:
@@ -418,30 +524,47 @@ def _write_original_cards(cards, timeout):
             },
             ensure_ascii=False,
         ).encode("utf-8")
-        request = urllib.request.Request(
-            f"{DATABASE.rstrip('/')}/api/database/rows/table/{TABLE_ID}/{row_id}/?user_field_names=true",
-            data=payload,
-            headers={
-                "Authorization": "Token " + str(LIVE_WRITE_TOKEN).strip(),
-                "Content-Type": "application/json",
-                "User-Agent": "AryabhangyCompare",
-            },
-            method="PATCH",
-        )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                response.read()
+            _patch_original_card(row_id, payload, primary, timeout)
         except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", "replace").strip()
-            results.append(
-                {
-                    "ok": False,
-                    "key": key,
-                    "job_card": job,
-                    "error": detail or "The original Tracksheet refused the update.",
-                }
-            )
-            continue
+            denied = _baserow_table_permission_denied(error)
+            detail = _http_error_detail(error)
+            if fallback and _original_jc_token() and denied:
+                try:
+                    _patch_original_card(row_id, payload, fallback, timeout)
+                except urllib.error.HTTPError as retry_error:
+                    detail = _http_error_detail(retry_error)
+                    results.append(
+                        {
+                            "ok": False,
+                            "key": key,
+                            "job_card": job,
+                            "error": detail
+                            or "The original Tracksheet refused the update.",
+                        }
+                    )
+                    continue
+                except Exception:
+                    results.append(
+                        {
+                            "ok": False,
+                            "key": key,
+                            "job_card": job,
+                            "error": "The original Tracksheet did not answer.",
+                        }
+                    )
+                    continue
+            else:
+                results.append(
+                    {
+                        "ok": False,
+                        "key": key,
+                        "job_card": job,
+                        "error": detail
+                        or "The original Tracksheet refused the update.",
+                    }
+                )
+                continue
         except Exception:
             results.append(
                 {
@@ -582,6 +705,11 @@ def job_cards_by_numbers(numbers, timeout=30, progress=None):
 
 
 def _token(timeout, attempts=3):
+    # Original Tracksheet Job Cards: JC token, else voucher token as fallback.
+    if _is_live_host(SITE):
+        jc = _jc_api_token()
+        if jc:
+            return jc
     request = urllib.request.Request(
         SITE + "/config.js", headers={"User-Agent": "AryabhangyCompare"}
     )

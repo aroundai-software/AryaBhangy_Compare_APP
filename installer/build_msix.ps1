@@ -36,7 +36,7 @@ try {
 
   Push-Location $release
   try {
-    & $python -c "import compare.worker, openpyxl; print('bundle-ok')"
+    & $python -c "import compare.worker, openpyxl; from zoneinfo import ZoneInfo; ZoneInfo('Asia/Kolkata'); print('bundle-ok')"
     if ($LASTEXITCODE -ne 0) {
       throw "The compare code did not import with the bundled Python."
     }
@@ -53,7 +53,7 @@ try {
   Pop-Location
 }
 
-$package = Join-Path $root "dist\AryabhangyCompare-3.1.0.msix"
+$package = Join-Path $root "dist\Reconix-3.1.8.msix"
 if (-not (Test-Path $package)) {
   throw "The package was not written."
 }

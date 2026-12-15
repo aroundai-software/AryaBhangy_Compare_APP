@@ -1,4 +1,5 @@
 import unittest
+import urllib.error
 from datetime import date
 from unittest import mock
 
@@ -81,6 +82,7 @@ class ConnectionSettingTests(unittest.TestCase):
         tracksheet_site.DATABASE = tracksheet_site.LIVE_DATABASE
         tracksheet_site._demo_confirmed = False
         tracksheet_site.LIVE_WRITE_TOKEN = ""
+        tracksheet_site.LIVE_JC_TOKEN = ""
 
     def test_tally_port_stays_on_this_computer(self):
         tally_gateway.apply_tally_port("9001")
@@ -137,9 +139,13 @@ class ConnectionSettingTests(unittest.TestCase):
         self.assertEqual(body["updated"], 1)
         request = opened.call_args.args[0]
         self.assertEqual(request.full_url, "https://demo.example.com/api/local/fill")
+        self.assertEqual(
+            request.get_header("Authorization"),
+            "Token " + tracksheet_site.DEMO_TOKEN,
+        )
 
     def test_original_write_updates_the_read_row(self):
-        tracksheet_site.LIVE_WRITE_TOKEN = "test-write-token"
+        tracksheet_site.LIVE_JC_TOKEN = "test-jc-token"
         tracksheet_site.apply_website("https://track.aryabhangymotors.com")
         self.assertTrue(tracksheet_site.confirm_site())
         self.assertTrue(tracksheet_site.can_save_site())
@@ -177,13 +183,13 @@ class ConnectionSettingTests(unittest.TestCase):
         self.assertIn("/api/database/rows/table/561/42/", request.full_url)
         self.assertNotIn("/api/local/fill", request.full_url)
         self.assertEqual(request.get_method(), "PATCH")
-        self.assertEqual(request.get_header("Authorization"), "Token test-write-token")
+        self.assertEqual(request.get_header("Authorization"), "Token test-jc-token")
         sent = request.data.decode("utf-8")
         self.assertIn('"Bill Number": "2002"', sent)
         self.assertIn('"Bill Amount": "30"', sent)
 
     def test_original_write_without_a_row_does_not_call_the_site(self):
-        tracksheet_site.LIVE_WRITE_TOKEN = "test-write-token"
+        tracksheet_site.LIVE_JC_TOKEN = "test-jc-token"
         tracksheet_site.apply_website("https://tracksheet.aryabhangymotors.com")
         with mock.patch("compare.tracksheet_site.urllib.request.urlopen") as opened:
             body = tracksheet_site.write_practice_cards([{"job_card": "002236"}])
@@ -191,13 +197,113 @@ class ConnectionSettingTests(unittest.TestCase):
         self.assertEqual(body["updated"], 0)
         self.assertFalse(body["results"][0]["ok"])
 
+    def test_live_job_card_reads_use_the_jc_token(self):
+        tracksheet_site.LIVE_JC_TOKEN = "test-jc-token"
+        tracksheet_site.apply_website("https://track.aryabhangymotors.com")
+        self.assertEqual(tracksheet_site._token(timeout=1), "test-jc-token")
+
+    def test_live_job_card_reads_fall_back_to_the_voucher_token(self):
+        tracksheet_site.LIVE_JC_TOKEN = ""
+        tracksheet_site.LIVE_WRITE_TOKEN = "voucher-token"
+        tracksheet_site.apply_website("https://track.aryabhangymotors.com")
+        self.assertEqual(tracksheet_site._token(timeout=1), "voucher-token")
+
+    def test_original_write_uses_voucher_token_when_jc_token_is_missing(self):
+        tracksheet_site.LIVE_JC_TOKEN = ""
+        tracksheet_site.LIVE_WRITE_TOKEN = "voucher-token"
+        tracksheet_site.apply_website("https://track.aryabhangymotors.com")
+        self.assertTrue(tracksheet_site.can_save_site())
+
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        with mock.patch(
+            "compare.tracksheet_site.urllib.request.urlopen",
+            return_value=_Response(),
+        ) as opened:
+            body = tracksheet_site.write_practice_cards(
+                [
+                    {
+                        "job_card": "002236",
+                        "sheet_row_id": 42,
+                        "bill": "2002",
+                        "labour": "10",
+                        "spares": "20",
+                        "total": "30",
+                        "vas": "Chain Lube",
+                    }
+                ]
+            )
+        self.assertEqual(body["updated"], 1)
+        request = opened.call_args.args[0]
+        self.assertIn("/api/database/rows/table/561/42/", request.full_url)
+        self.assertEqual(request.get_header("Authorization"), "Token voucher-token")
+
+    def test_original_write_retries_with_voucher_token_on_jc_permission_error(self):
+        tracksheet_site.LIVE_JC_TOKEN = "test-jc-token"
+        tracksheet_site.LIVE_WRITE_TOKEN = "voucher-token"
+        tracksheet_site.apply_website("https://track.aryabhangymotors.com")
+
+        class _Ok:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        denied = urllib.error.HTTPError(
+            url="https://tracksheet.aryabhangymotors.com/api/database/rows/table/561/42/",
+            code=401,
+            msg="Forbidden",
+            hdrs=None,
+            fp=mock.Mock(
+                read=mock.Mock(
+                    return_value=b'{"error":"ERROR_NO_PERMISSION_TO_TABLE"}'
+                )
+            ),
+        )
+        with mock.patch(
+            "compare.tracksheet_site.urllib.request.urlopen",
+            side_effect=[denied, _Ok()],
+        ) as opened:
+            body = tracksheet_site.write_practice_cards(
+                [
+                    {
+                        "job_card": "002236",
+                        "sheet_row_id": 42,
+                        "bill": "2002",
+                        "labour": "10",
+                        "spares": "20",
+                        "total": "30",
+                        "vas": "Chain Lube",
+                    }
+                ]
+            )
+        self.assertEqual(body["updated"], 1)
+        self.assertEqual(opened.call_count, 2)
+        first = opened.call_args_list[0].args[0]
+        second = opened.call_args_list[1].args[0]
+        self.assertEqual(first.get_header("Authorization"), "Token test-jc-token")
+        self.assertEqual(second.get_header("Authorization"), "Token voucher-token")
+        self.assertIn("/api/database/rows/table/561/42/", second.full_url)
+
     def test_other_website_token_does_not_become_writable(self):
         with mock.patch("compare.tracksheet_site._token", return_value="someone-else"):
             tracksheet_site.apply_website("https://example.com")
             self.assertFalse(tracksheet_site.confirm_site())
         self.assertEqual(tracksheet_site.DATABASE, tracksheet_site.LIVE_DATABASE)
         self.assertFalse(tracksheet_site.can_save_site())
-        tracksheet_site.LIVE_WRITE_TOKEN = "test-write-token"
+        tracksheet_site.LIVE_JC_TOKEN = "test-jc-token"
         with self.assertRaises(tracksheet_site.SiteError):
             tracksheet_site.write_practice_cards(
                 [{"job_card": "002236", "sheet_row_id": 9}]

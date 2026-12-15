@@ -171,17 +171,58 @@ class TallyVoucherUpsertTests(unittest.TestCase):
             }
         ]
         store = {}
+
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return b'{"updated": 1, "results": []}'
+
         with patch.object(tracksheet_site, "_demo_voucher_store", store):
             with patch.object(tracksheet_site, "SITE", "https://demo.example.com"):
                 with patch.object(tracksheet_site, "DATABASE", "https://demo.example.com"):
                     with patch.object(tracksheet_site, "_demo_confirmed", True):
-                        first = tracksheet_site.write_tally_vouchers(payloads)
-                        payloads[0]["Labour"] = 200.0
-                        second = tracksheet_site.write_tally_vouchers(payloads)
+                        with patch(
+                            "compare.tracksheet_site.urllib.request.urlopen",
+                            return_value=_Response(),
+                        ) as opened:
+                            first = tracksheet_site.write_tally_vouchers(payloads)
+                            payloads[0]["Labour"] = 200.0
+                            second = tracksheet_site.write_tally_vouchers(payloads)
         self.assertEqual(first["updated"], 1)
         self.assertEqual(second["updated"], 1)
         self.assertEqual(len(store), 1)
         self.assertEqual(store[("V1", "Aluva")]["Labour"], 200.0)
+        request = opened.call_args.args[0]
+        self.assertEqual(
+            request.get_header("Authorization"),
+            "Token " + tracksheet_site.DEMO_TOKEN,
+        )
+        self.assertIn("/api/local/vouchers", request.full_url)
+
+    def test_demo_voucher_write_fails_when_the_site_does_not_answer(self):
+        payloads = [
+            {
+                "Voucher Number": "V2",
+                "Branch": "Aluva",
+                "Labour": 1.0,
+                "Status": MATCHED,
+            }
+        ]
+        with patch.object(tracksheet_site, "SITE", "https://demo.example.com"):
+            with patch.object(tracksheet_site, "DATABASE", "https://demo.example.com"):
+                with patch.object(tracksheet_site, "_demo_confirmed", True):
+                    with patch(
+                        "compare.tracksheet_site.urllib.request.urlopen",
+                        side_effect=OSError("refused"),
+                    ):
+                        with self.assertRaises(tracksheet_site.SiteError) as caught:
+                            tracksheet_site.write_tally_vouchers(payloads)
+        self.assertIn("voucher", str(caught.exception).lower())
 
 
 if __name__ == "__main__":

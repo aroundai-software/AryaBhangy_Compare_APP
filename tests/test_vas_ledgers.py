@@ -4,10 +4,14 @@ import unittest
 from pathlib import Path
 
 from compare.money import use_vas_ledgers, vas_word_for_ledger
+from unittest import mock
+
 from compare.vas_ledgers import (
     DEFAULT_VAS_LEDGERS,
     LedgerOffline,
     VasLedgerStore,
+    _india_tz,
+    _now_stamp,
     fold_ledger_name,
 )
 
@@ -286,3 +290,19 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(vas_word_for_ledger("CHAIN LUBRICATION (VAS)"))
         history = [call for call in self.calls if call[1] == "/vas_ledger_changes"]
         self.assertEqual(history, [])
+
+
+class IndiaStampTests(unittest.TestCase):
+    def test_now_stamp_returns_an_iso_datetime(self):
+        stamp = _now_stamp()
+        self.assertRegex(stamp, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+    def test_india_tz_falls_back_when_zoneinfo_is_missing(self):
+        with mock.patch(
+            "compare.vas_ledgers.ZoneInfo",
+            side_effect=Exception("No time zone found with key Asia/Kolkata"),
+        ):
+            tz = _india_tz()
+            stamp = _now_stamp()
+        self.assertEqual(getattr(tz, "tzname", lambda _dt: None)(None), "IST")
+        self.assertRegex(stamp, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")

@@ -13,11 +13,13 @@ import socket
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 _TIMEOUT = 5
+# Fixed IST when the IANA DB is missing (Windows embeddable Python without tzdata).
+_INDIA_OFFSET = timezone(timedelta(hours=5, minutes=30), name="IST")
 
 # First fill for an empty shared table. Later edits stay in Supabase.
 # Client list 14 Dec 2026 (VAS LEDGERS.xlsx). EXPRESS SERVICE is added by hand.
@@ -83,9 +85,17 @@ def display_ledger_name(name) -> str:
     return re.sub(r"\s+", " ", str(name or "").strip())
 
 
+def _india_tz():
+    """Asia/Kolkata when tzdata is present; otherwise a fixed +05:30 offset."""
+    try:
+        return ZoneInfo("Asia/Kolkata")
+    except Exception:
+        return _INDIA_OFFSET
+
+
 def _now_stamp() -> str:
     """India time, used when the save reply has no clock time of its own."""
-    return datetime.now(ZoneInfo("Asia/Kolkata")).replace(microsecond=0).isoformat()
+    return datetime.now(_india_tz()).replace(microsecond=0).isoformat()
 
 
 def load_supabase_env(root=None) -> None:

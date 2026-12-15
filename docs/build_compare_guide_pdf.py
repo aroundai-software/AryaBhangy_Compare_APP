@@ -30,7 +30,7 @@ pdfmetrics.registerFontFamily(
     boldItalic="TimesNewRoman-Bold",
 )
 
-OUT = Path(__file__).resolve().parent / "Aryabhangy_Compare_Guide_3.1.0.pdf"
+OUT = Path(__file__).resolve().parent / "Reconix_User_Guide_3.1.8.pdf"
 
 PAGE_W, PAGE_H = A4
 LEFT = 20 * mm
@@ -181,18 +181,31 @@ def reason_table():
     ]
     rows_src = [
         (
+            "Total differs",
+            "On the Tally bill, labour, spares, and GST do not add up to the total (more than a small rounding).",
+            "Write all skips this row. Open it, check the bill in Tally, then use <b>Write this card</b> only if the figures are right.",
+        ),
+        (
+            "Bill number differs",
+            "Job card and vehicle match, but Bill # on the Tracksheet and in Tally are different.",
+            "Check both numbers. New compares with only Bill # or amount differences usually land in <b>Add to track</b>. Older saved runs may still show this filter.",
+        ),
+        (
             "Vehicle number differs",
-            "The job card matches, but the vehicle on the sheet and the vehicle in Tally are different.",
-            "Check both numbers. If the Tally side is the right vehicle, click <b>Write this card</b>. The write uses the vehicle already on the Tracksheet and the Hirise bill number.",
+            "The job card matches, but the vehicle on the Tracksheet and the vehicle in Tally are different.",
+            "Check both numbers. If the Tracksheet vehicle is correct, click <b>Write this card</b>. The write keeps the Tracksheet vehicle and uses the Hirise bill figures. "
+            "Write all also includes a near match (one or two characters off) on the same day.",
         ),
         (
             "In Tally, not on the Tracksheet",
-            "Tally has this bill, and the demo has no row for it.",
-            "There is no <b>Write</b> button. The app does not create a new job card. Check it on the Tracksheet first.",
+            "Tally has this bill, and the Tracksheet has no matching job card row.",
+            "There is usually no <b>Write</b> button. The app does not create a new job card. Check it on the Tracksheet first. "
+            "If a <b>Possible match</b> line is shown, Write can be offered for that suggested card.",
         ),
         (
             "Service bill not assigned",
-            "A service bill could not be joined to one Hirise job. It joins when its date falls between the job card date and the day after the Hirise bill, and only one job covers that date.",
+            "A service bill could not be joined to one Hirise job. It joins when its date falls between the job card date "
+            "and 10 days after the Hirise bill, and only one job covers that date.",
             "Look at the bills in Tally. Write all will not pick one.",
         ),
         (
@@ -202,13 +215,13 @@ def reason_table():
         ),
         (
             "Duplicate on the Tracksheet",
-            "The same job card and vehicle appear more than once on the demo.",
+            "The same job card and vehicle appear more than once on the Tracksheet.",
             "Check the duplicate rows before writing.",
         ),
         (
-            "Job card incomplete",
+            "Job Card incomplete",
             "The Tracksheet row is missing a job card number or a vehicle number.",
-            "Nothing is written.",
+            "Nothing is written. Write is off for this row.",
         ),
         (
             "Tally bill incomplete",
@@ -218,17 +231,18 @@ def reason_table():
         (
             "Zero bill",
             "Labour, spares, and the total are all 0.",
-            "Nothing is written.",
+            "Nothing is written. Write is off for this row.",
         ),
         (
-            "Ledger list could not be read",
-            "The ledger names and amounts on the bill did not line up.",
-            "Nothing is written.",
+            "Ledger not in the list",
+            "A ledger on the bill is not in the shared list, the ledger list could not be read, or a word is not a VAS option.",
+            "Fix the list or the bill when Write is off. If the remark only says the word is not a VAS option, "
+            "you can still use <b>Write this card</b> and choose the VAS word.",
         ),
         (
             "VAS needs review",
             "A VAS word is on the Tracksheet and no bill carries that ledger, or the plain and Outside words were not swapped.",
-            "Look at the word before writing.",
+            "Look at the word, then use <b>Write this card</b> if you want to save the compare VAS.",
         ),
     ]
     data = [header]
@@ -266,11 +280,12 @@ def reason_table():
 
 def story():
     flow = [
-        P("Reconix and the demo Tracksheet", "title"),
-        P("Version 3.1.0", "version"),
+        P("Reconix — user guide", "title"),
+        P("Version 3.1.8", "version"),
         P(
-            "Do these steps in this order the first time. After that, Tally’s ODBC setting stays. "
-            "Each day, start from “Bring the latest job cards into the demo”."
+            "Reconix compares Tally bills with the Tracksheet and can write matching figures when saving "
+            "is allowed. Install with <b>Reconix-Setup-3.1.8.exe</b>. Do these steps in order the first time. "
+            "After that, Tally’s ODBC setting stays. Each day: open Tally, check Settings if needed, then compare."
         ),
         P("1. Turn on Tally’s ODBC connection", "heading"),
         P("The app reads bills from Tally on this computer. Tally must allow that connection."),
@@ -286,17 +301,20 @@ def story():
             ]
         ),
         P("Leave that company open while you compare.", "after_list"),
-        P("2. Bring the latest job cards into the demo Tracksheet", "heading"),
+        P("2. Choose which Tracksheet", "heading"),
         P(
-            "The app writes only to the demo Tracksheet. Do this before every compare, so the demo "
-            "has the latest job cards from the original Tracksheet."
+            "In Settings, the <b>Website</b> address chooses where the app reads and writes."
         ),
-        *numbered(
+        *cards(
             [
-                "Open the demo Tracksheet in the browser: https://aryabhangytracksheetdemo.vercel.app/",
-                "Click <b>Get new job cards</b>.",
-                "Wait until the new job cards have come in.",
-                "Leave the site open if you want to check a card after writing.",
+                "<b>Demo Tracksheet</b> (https://aryabhangytracksheetdemo.vercel.app/). "
+                "Use for practice. Before a demo compare, open that site in the browser, click "
+                "<b>Get new job cards</b>, and wait until the cards have come in. "
+                "With <b>Allow saving on the Tracksheet</b> on, Write saves to the demo.",
+                "<b>Original Tracksheet</b> (https://track.aryabhangymotors.com). "
+                "Reads the live Job Cards and claim vouchers. "
+                "With <b>Allow saving on the Tracksheet</b> on, Write can update the live site "
+                "when your install is set up for it. Use the demo first while you learn the steps.",
             ]
         ),
         Spacer(1, 6),
@@ -305,31 +323,26 @@ def story():
         *numbered(
             [
                 "<b>Tally port.</b> Type the same port number you set in Tally. If Tally shows 9000, type 9000.",
-                "<b>Website.</b> Type the demo Tracksheet address: https://aryabhangytracksheetdemo.vercel.app/",
-                "Turn on <b>Allow saving on the Tracksheet</b>. Write stays off until this switch is on. "
-                "Saving fills Bill #, Labour, Spares, Total, and VAS on the demo, plus Bill Date and Tally Checked. "
-                "The original Tracksheet is left as it is.",
+                "<b>Website.</b> Type the demo address for practice, or the original Tracksheet address for live work.",
                 "Click <b>Check connection</b>. Tally should show online, with the company name that is open. "
-                "The website should answer.",
-                "Click <b>Select voucher types</b>. Tick <b>Hirise Invoice Service</b>. That is the job-card bill. "
-                "Also tick the service bills for this company, then click <b>Save</b>. "
-                "The saved names appear under the field.",
+                "The website should answer, and saving should turn on when the site allows it.",
+                "Turn on <b>Allow saving on the Tracksheet</b>. Write stays off until this switch is on. "
+                "Saving fills Bill #, Labour, Spares, Total, and VAS. On the demo it also fills Bill Date and "
+                "Tally Checked.",
+                "Click <b>Select voucher types</b>. Tick <b>Hirise Invoice Service</b> (job-card bill) and "
+                "<b>SERVICE BILL -GST</b> (or the service names this company uses). "
+                "For claim work, also tick <b>Claim Bill-Parts</b> and <b>Claim Bill-Labour</b>. Click <b>Save</b>.",
+                "Open <b>VAS Ledger</b>. This shared list maps each Tally VAS ledger name to the Tracksheet "
+                "VAS word (for example Chain Lube). Refresh if the list is empty. A change here applies for "
+                "every branch.",
             ]
-        ),
-        P(
-            "The port, the website, and Allow saving stay as you set them. The voucher-type list is saved "
-            "once for the company that is open. Compare stays off until that list is saved. When you open "
-            "another company in Tally, open Settings again and save the list once for that company. "
-            "A ticked type is read under every spelling of that same type. "
-            "SERVICE BILL (NEW) and SERVICE BILL ( NEW) are one type, and Settings shows one name.",
-            "after_list",
         ),
         P("4. Run a compare", "heading"),
         P("Go to the home page. Tally must still be open on the same company."),
         *numbered(
             [
                 "<b>Branch.</b> Choose the branch that matches the company open in Tally.",
-                "<b>From</b> and <b>To.</b> Choose the date range.",
+                "<b>From</b> and <b>To.</b> Choose the date range. The range must be <b>31 days or fewer</b>.",
                 "Click <b>Run compare</b>. Wait until it finishes. If Tally shows Not responding, wait. "
                 "Do not close Tally, and do not start a second compare.",
             ]
@@ -346,40 +359,71 @@ def story():
                 "<b>Removed from sheet.</b> This card appears only when the count is more than zero. "
                 "The Tracksheet has that job card in these dates, and Tally did not return a matching bill. "
                 "Nothing is deleted.",
+                "<b>Claim bills.</b> Insurer claim vouchers (Parts / Labour) for the same dates. "
+                "Handled separately from job cards.",
             ]
         ),
         P("Click a card to open that list.", "after_list"),
-        P("What a written row contains", "subhead"),
         P(
-            "Bill # is the last 4 digits of the Hirise bill. Example: bill KL10000126005973 is written as 5973. "
-            "A service bill number is not written into Bill #."
+            "Labour and Spares are <b>excl. GST</b> (before tax). Total is <b>incl. GST</b>. "
+            "The Claim bills table and its footer totals show the same labels.",
+            "after_list",
         ),
-        P(
-            "Labour and Spares are the amounts before GST. Total is the amount with GST. "
-            "A ticked service bill is added to the Hirise job when its date falls between the job card date "
-            "and the day after the Hirise bill, and only one job covers that date. "
-            "Parts on SERVICE-GST go into Spares. Labour charges go into Labour. GST is left out. "
-            "VAS is a mapped word such as AMC, Chain Lube, or Teflon. Paid Service is labour and is not a VAS word. "
-            "Write saves the compare VAS. An empty compare VAS clears the VAS field. "
-            "Items are the stock lines on the Hirise bill, shown in the app, one line each. A comma stays inside a line only when "
-            "that exact name is one stock item in Tally. Write leaves the Items field on the demo card as it is."
+        P("What a written job-card row contains", "subhead"),
+        *cards(
+            [
+                "<b>Bill #.</b> Last 4 digits of the Hirise bill. Example: KL10000126005973 becomes 5973. "
+                "A service bill number is not written into Bill #.",
+                "<b>Labour</b> and <b>Spares.</b> Amounts before GST.",
+                "<b>Total.</b> Amount with GST.",
+                "<b>Service bill.</b> Added to the Hirise job when its date is between the job card date "
+                "and 10 days after the Hirise bill, and only one job covers that date. "
+                "Parts go to Spares. Labour charges go to Labour. GST is left out.",
+                "<b>VAS.</b> A mapped word from the VAS Ledger list (for example AMC, Chain Lube, Teflon). "
+                "Paid Service is labour, not a VAS word. Write saves the compare VAS. "
+                "An empty compare VAS clears the VAS field.",
+                "<b>Items.</b> Stock lines from the Hirise bill, shown in the app one line each. "
+                "Write does not change Items on the Tracksheet card.",
+            ]
         ),
-        P("5. Write the result to the demo", "heading"),
+        P("5. Write job cards", "heading"),
         P("Write every Added row", "subhead"),
         P(
             "On the finished compare, click <b>Write all</b>. The number on the button is how many "
-            "Add to track rows will be written. Each of those rows must have a job card, and it must not "
-            "already say Saved."
+            "rows will be written. That includes every <b>Add to track</b> row that has a job card "
+            "and is not already Written / Saved, and also some <b>Check manually</b> rows where the "
+            "vehicle number is only off by a character or two."
         ),
-        P("Write all skips No change, Removed from sheet, and Check manually."),
+        P(
+            "Write all skips No change, Removed from sheet, other Check manually rows, and claim bills."
+        ),
         P("Write one job card", "subhead"),
         P(
             "Open <b>Add to track</b>. Find the job card. Under the job card number, click <b>Write</b>. "
-            "That one card is saved on the demo. The row then shows <b>Saved</b>."
+            "That one card is saved on the Tracksheet website (the address set in Settings). "
+            "The row then shows <b>Written</b>."
+        ),
+        P(
+            "<b>Written</b> for that compare stays after you close and reopen the app, when you open the "
+            "<b>same</b> history run. A <b>new</b> compare on the same dates is a new run, so Write starts "
+            "again. Writing again updates the same Tracksheet row; it does not create a duplicate job card."
+        ),
+        P("6. Claim bills", "heading"),
+        P(
+            "Open <b>History</b> for the finished run, or the <b>Claim bills</b> card. You see voucher number, "
+            "date, type, insurer, Labour (excl. GST), Spares (excl. GST), status, and Write."
+        ),
+        *numbered(
+            [
+                "Turn on Allow saving and use the demo or original website, as for job cards.",
+                "Click <b>Write</b> on one claim, or <b>Write all claims</b> for the pending ones.",
+                "Claims are saved to the Tracksheet <b>Tally Vouchers</b> list.",
+                "Written claims keep that label on the same history run after restart.",
+            ]
         ),
         KeepTogether(
             [
-                P("6. Check manually", "heading"),
+                P("7. Check manually", "heading"),
                 P(
                     "Click <b>Review manual checks</b>, or click the <b>Check manually</b> card. Each row shows the "
                     "Tracksheet on one side and the Tally bill on the other, and a short reason."
@@ -390,21 +434,30 @@ def story():
         Spacer(1, 8),
         P(
             "On a Check row that has a job card, <b>Write this card</b> (or <b>Write Tally values to Tracksheet</b>) "
-            "saves that one card. A row marked <b>In Tally, not on the Tracksheet</b> stays on Check manually."
+            "saves that one card when Write is offered. "
+            "A row marked <b>In Tally, not on the Tracksheet</b> stays on Check manually and has no Write, "
+            "unless a <b>Possible match</b> is shown."
         ),
-        P("7. Sync from last", "heading"),
+        P("8. History", "heading"),
+        P(
+            "Open <b>History</b> to reopen a past compare for the same company and dates, export Excel, "
+            "or delete a run. Delete removes the saved compare from this PC only. The Tracksheet is not changed."
+        ),
+        P("9. Sync from last", "heading"),
         P(
             "The first compare for a branch is always manual: you choose From and To, then <b>Run compare</b>."
         ),
         P(
             "After that compare is saved, <b>Sync from last</b> continues the same company and the same branch. "
-            "It sets From to the day after the last saved To date, and To to today, then runs the compare."
+            "It sets From to the day after the last saved To date, and To to today, then runs the compare. "
+            "The range still must stay within 31 days."
         ),
         P(
             "Example: the last saved Angamally compare ended on 31 Oct. Sync from last reads 1 Nov through today. "
-            "It only reads. Click <b>Write all</b>, or <b>Write</b> on one job card, when you want those figures on the demo."
+            "It only reads. Click <b>Write all</b>, or <b>Write</b> on one job card or claim, when you want "
+            "those figures on the Tracksheet website."
         ),
-        P("8. One Tally window", "heading"),
+        P("10. One Tally window", "heading"),
         P(
             "While the app is in use, keep one Tally window open, with the company loaded. Close any other "
             "Tally window on this computer before <b>Check connection</b>, <b>Run compare</b>, or <b>Sync from last</b>."
@@ -432,7 +485,7 @@ def main():
         rightMargin=RIGHT,
         topMargin=TOP,
         bottomMargin=BOTTOM,
-        title="Reconix and the demo Tracksheet",
+        title="Reconix — user guide",
         author="Arya Bhangy Motors",
     )
     frame = Frame(LEFT, BOTTOM, CONTENT_W, PAGE_H - TOP - BOTTOM, showBoundary=0)

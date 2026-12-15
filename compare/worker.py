@@ -159,6 +159,9 @@ class Worker:
         if command == "tracksheet.write":
             self._write_cards(message)
             return
+        if command == "tracksheet.write_vouchers":
+            self._write_vouchers(message)
+            return
         if command == "shutdown":
             self.emit({"event": "shutdown"})
             self._stop.set()
@@ -550,31 +553,8 @@ class Worker:
                 )
             if not cards:
                 raise RuntimeError("Choose a job card to write.")
+            # Job Cards only — vouchers use tracksheet.write_vouchers.
             summary = write_practice_cards(cards)
-            voucher_summary = {"updated": 0, "results": []}
-            voucher_payloads = []
-            for raw in message.get("vouchers") or []:
-                if not isinstance(raw, dict):
-                    continue
-                row = _voucher_from_dict(raw)
-                payload = tally_voucher_payload(row)
-                if payload:
-                    voucher_payloads.append(payload)
-            if voucher_payloads:
-                try:
-                    voucher_summary = write_tally_vouchers(voucher_payloads)
-                except Exception as voucher_error:
-                    voucher_summary = {
-                        "updated": 0,
-                        "results": [
-                            {
-                                "ok": False,
-                                "voucher_number": "",
-                                "branch": "",
-                                "error": str(voucher_error),
-                            }
-                        ],
-                    }
         except Exception as error:
             self.emit({"event": "error", "message": str(error)})
             return
@@ -592,7 +572,48 @@ class Worker:
                         "error": item.get("error") or "Could not write that job card.",
                     }
                 )
-        vouchers_updated = voucher_summary.get("updated") or 0
+        self.emit(
+            {
+                "event": "tracksheet.written",
+                "updated": summary.get("updated") or 0,
+                "written": written,
+                "failed": failed,
+            }
+        )
+
+    def _write_vouchers(self, message):
+        """Upsert Tally Vouchers only (demo Neon / live table 880). No Job Cards."""
+        if self._busy:
+            self.emit({"event": "error", "message": "Wait until the current compare finishes."})
+            return
+        self._busy = True
+        voucher_summary = {"updated": 0, "results": []}
+        try:
+            if message.get("website"):
+                apply_website(message.get("website"))
+                confirm_site()
+            allow = bool(message.get("allow_practice_save")) and can_save_site()
+            self._allow_practice_save = allow
+            if not can_save_site():
+                raise RuntimeError(save_blocked_reason())
+            if not allow:
+                raise RuntimeError("Turn on saving for the Tracksheet in Settings.")
+            voucher_payloads = []
+            for raw in message.get("vouchers") or []:
+                if not isinstance(raw, dict):
+                    continue
+                row = _voucher_from_dict(raw)
+                payload = tally_voucher_payload(row)
+                if payload:
+                    voucher_payloads.append(payload)
+            if not voucher_payloads:
+                raise RuntimeError("No vouchers to write.")
+            voucher_summary = write_tally_vouchers(voucher_payloads)
+        except Exception as error:
+            self.emit({"event": "error", "message": str(error)})
+            return
+        finally:
+            self._busy = False
         vouchers_failed = []
         for item in voucher_summary.get("results") or []:
             if item.get("ok"):
@@ -606,12 +627,10 @@ class Worker:
             )
         self.emit(
             {
-                "event": "tracksheet.written",
-                "updated": summary.get("updated") or 0,
-                "written": written,
-                "failed": failed,
-                "vouchers_updated": vouchers_updated,
-                "vouchers_failed": vouchers_failed,
+                "event": "tracksheet.vouchers_written",
+                "updated": voucher_summary.get("updated") or 0,
+                "failed": vouchers_failed,
+                "claims_only": bool(message.get("claims_only")),
             }
         )
 

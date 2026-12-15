@@ -57,7 +57,8 @@ Neon job_cards has both columns. Existing cards were kept.
 The demo site is updated and shows the two columns.
 
 Original Tracksheet: Bill #, Labour, Spares, Total, and VAS still save.
-The two dates are not sent there. The field names have not been received.
+Bill Date and Tally Checked are not on live table 561 (checked against Baserow).
+They stay demo-only until those fields exist on the original sheet.
 Items are not sent, so the items already on that card stay.
 
 
@@ -83,7 +84,7 @@ Excel Job Card Row is the Tracksheet JC number the bill joined (human).
 Excel Ledger Lines are cleaned ledger names (no CGST / SGST / ROUNDOFF /
 SERVICE-GST / GST-SALES-PARTS).
 
-Baserow table 880 (on Write)
+Baserow table 880 (on Write vouchers)
 One row per Tally bill Compare read (Hirise, service, claim), matched or not.
 Key: Voucher Number + Branch. Re-read updates the same row; no second row.
 Columns: Voucher Number, Date, Branch, Voucher Type, Party, Registration,
@@ -91,10 +92,16 @@ JC Number, Job Card Row (Baserow Job Cards row id; blank if none),
 Labour, Spares (before GST), Total (with GST),
 Ledger Lines (one line per ledger: name | amount), Item Lines,
 Status, Note, Read At.
-Write Job Cards first; then upsert all vouchers from that compare run.
-A voucher write failure does not undo Job Card writes.
+
+Write actions in the app (separate):
+- Write all / Write one JC → Job Cards only (Bill #, Labour, Spares, Total, VAS).
+- Write vouchers → all vouchers from that run → table 880 / demo Tally Vouchers.
+- Write all claims → Claim Bill-Labour / Parts only → same vouchers table.
+A voucher write failure does not undo Job Card writes (and the reverse).
 Live write needs the write token for Job Cards + table 880.
-Demo/practice uses an in-app sink until that token is set.
+Demo Tracksheet stores the same columns in Neon table tally_vouchers
+(and local SQLite), shown on the Tally Vouchers page.
+Write vouchers / Write all claims post to /api/local/vouchers on the demo.
 
 Status (Excel and Baserow)
 Matched: the bill is part of Add to track or No change (or a matched claim).
@@ -248,6 +255,8 @@ Tick both in Settings for that company. Compare does not tick them.
 They are rows on the Excel Vouchers sheet and on Baserow Tally Vouchers (880).
 They appear on the Claim bills tab in the app (voucher number, date, insurer,
 labour, spares, status, with period totals at the bottom).
+Write all claims on that tab upserts only those claim rows to Tally Vouchers.
+Write vouchers upserts every bill from the run (including claims).
 They are not service bills.
 Their amount is not added to the job card labour / spares / total.
 

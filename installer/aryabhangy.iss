@@ -1,7 +1,7 @@
-; Reconix 3.1.0
+; Reconix 3.1.8
 ; Build with installer\build_setup.ps1. The staged files are in dist\stage.
 
-#define AppVersion "3.1.0"
+#define AppVersion "3.1.8"
 #define AppName "Reconix"
 #define AppExe "aryabhangy_compare.exe"
 
@@ -14,7 +14,8 @@ DefaultDirName={autopf}\Reconix
 DefaultGroupName=Reconix
 DisableProgramGroupPage=yes
 OutputDir=..\dist
-OutputBaseFilename=AryabhangyCompare-Setup-{#AppVersion}
+OutputBaseFilename=Reconix-Setup-{#AppVersion}
+SetupIconFile=..\flutter_app\windows\runner\resources\app_icon.ico
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
