@@ -14,6 +14,9 @@ venv/
 # Local databases
 *.db
 
+# CLI compare output / generated sample tally
+output/
+
 # Flutter and tool output at the repo root
 .dart_tool/
 build/

@@ -13,13 +13,19 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(as_date("18-11-26").isoformat(), "2026-11-18")
 
     def test_known_files_mark_nothing_to_add_or_remove(self):
+        import tempfile
+
+        from compare.sample_tally import write_sample
+
         track = Path(r"C:\Users\admin\Downloads\JobCards_2026-11-16_1127rows.xlsx")
-        tally = Path(__file__).resolve().parents[1] / "samples" / "tally_known_invoices.xlsx"
-        if not track.exists() or not tally.exists():
-            self.skipTest("sample files are not on this machine")
-        result, _tally_records, skipped = run_compare(
-            track, tally, "09 Nov 2026", "16 Nov 2026", "All branches"
-        )
+        if not track.exists():
+            self.skipTest("sample tracksheet is not on this machine")
+        with tempfile.TemporaryDirectory() as folder:
+            tally = Path(folder) / "tally_known_invoices.xlsx"
+            write_sample(tally)
+            result, _tally_records, skipped = run_compare(
+                track, tally, "09 Nov 2026", "16 Nov 2026", "All branches"
+            )
         self.assertEqual(result.count(ADDED), 0)
         self.assertEqual(result.count(REMOVED), 0)
         self.assertGreater(result.count(CHECK), 0)

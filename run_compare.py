@@ -8,7 +8,7 @@ from compare.sample_tally import write_sample
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_TRACKSHEET = Path(r"C:\Users\admin\Downloads\JobCards_2026-11-16_1127rows.xlsx")
-DEFAULT_TALLY = ROOT / "samples" / "tally_known_invoices.xlsx"
+DEFAULT_TALLY = ROOT / "output" / "sample_tally.xlsx"
 DEFAULT_OUTPUT = ROOT / "output" / "Aryabhangy_compare_2026-11-16.xlsx"
 
 
