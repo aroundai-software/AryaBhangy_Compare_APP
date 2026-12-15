@@ -214,6 +214,11 @@ class CompareController extends ChangeNotifier {
   String writeStatus = '';
   String writtenFor = '';
   final Map<String, Set<String>> writtenByRun = {};
+  /// Voucher keys (`number|branch`) currently in flight for Tally Vouchers write.
+  final Set<String> writingVoucherKeys = <String>{};
+  final Set<String> _pendingVoucherKeys = <String>{};
+  /// Vouchers written this session, keyed by history run id.
+  final Map<String, Set<String>> writtenVouchersByRun = {};
 
   bool get _localWebsite {
     final host = Uri.tryParse(website.trim())?.host.toLowerCase() ?? '';
@@ -265,6 +270,9 @@ class CompareController extends ChangeNotifier {
       writtenByRun
         ..clear()
         ..addAll(await _store.loadWrittenKeys());
+      writtenVouchersByRun
+        ..clear()
+        ..addAll(await _store.loadWrittenVoucherKeys());
       final runs = await _store.listHistory();
       if (runs.isNotEmpty) {
         lastHistoryRunId = runs.first.id;
@@ -448,13 +456,40 @@ class CompareController extends ChangeNotifier {
 
   bool get canWriteToPractice => practiceSite && allowPracticeSave && !writing && !busy;
 
+  /// Saving allowed on the practice site (ignores in-flight write). Used so
+  /// claim rows do not all disable while one voucher write runs.
+  bool get canSavePractice => practiceSite && allowPracticeSave && !busy;
+
   int writeAllCount(Iterable<OutcomeRow> rows, {String? runId}) =>
       rows.where((row) => _isPendingBulkRow(row, runId)).length;
+
+  int voucherWriteCount(Iterable<VoucherRowView> vouchers, {String? runId}) =>
+      vouchers
+          .where(
+            (row) =>
+                row.voucherNumber.trim().isNotEmpty &&
+                !wasVoucherWritten(row, runId: runId),
+          )
+          .length;
+
+  int claimVoucherWriteCount(Iterable<VoucherRowView> vouchers, {String? runId}) =>
+      voucherWriteCount(claimBillRows(vouchers), runId: runId);
 
   bool wasWritten(OutcomeRow row, {String? runId}) {
     final target = runId ?? lastHistoryRunId ?? 'latest';
     return writtenByRun[target]?.contains(_writeKey(row)) ?? false;
   }
+
+  String voucherWriteKey(VoucherRowView row) =>
+      '${row.voucherNumber.trim()}|${row.branch.trim()}';
+
+  bool wasVoucherWritten(VoucherRowView row, {String? runId}) {
+    final target = runId ?? lastHistoryRunId ?? 'latest';
+    return writtenVouchersByRun[target]?.contains(voucherWriteKey(row)) ?? false;
+  }
+
+  bool isVoucherWriting(VoucherRowView row) =>
+      writingVoucherKeys.contains(voucherWriteKey(row));
 
   /// True when this job card and vehicle were written on another compare.
   /// The current run's own writes stay on [wasWritten].
@@ -558,11 +593,9 @@ class CompareController extends ChangeNotifier {
     writeStatus = bulk
         ? 'Writing ${rows.length} job cards to the Tracksheet…'
         : 'Writing JC $targetCard to the Tracksheet…';
-    status = bulk
-        ? 'Writing ${rows.length} job cards to the Tracksheet…'
-        : 'Writing JC $targetCard to the Tracksheet…';
+    status = writeStatus;
     notifyListeners();
-    final runVouchers = result?.vouchers ?? const <VoucherRowView>[];
+    // Job Cards only — vouchers use writeVouchers / writeClaimVouchers.
     _bridge.send({
       'cmd': 'tracksheet.write',
       'website': website.trim(),
@@ -590,9 +623,92 @@ class CompareController extends ChangeNotifier {
             'sheet_row_id': row.sheetRowId,
           },
       ],
-      'vouchers': [
-        for (final voucher in runVouchers) voucher.toJson(),
-      ],
+    });
+  }
+
+  /// All vouchers from this run → Tally Vouchers (880 / demo). No Job Cards.
+  void writeVouchers({
+    Iterable<VoucherRowView>? vouchers,
+    String? runId,
+  }) {
+    _writeVoucherRows(
+      vouchers ?? result?.vouchers ?? const <VoucherRowView>[],
+      runId: runId,
+      claimsOnly: false,
+    );
+  }
+
+  /// Claim Bill-Labour / Parts only → Tally Vouchers. No Job Cards.
+  void writeClaimVouchers({
+    Iterable<VoucherRowView>? vouchers,
+    String? runId,
+  }) {
+    final source = vouchers ?? result?.vouchers ?? const <VoucherRowView>[];
+    _writeVoucherRows(
+      claimBillRows(source),
+      runId: runId,
+      claimsOnly: true,
+    );
+  }
+
+  void _writeVoucherRows(
+    Iterable<VoucherRowView> vouchers, {
+    String? runId,
+    required bool claimsOnly,
+  }) {
+    if (busy || writing) {
+      return;
+    }
+    if (!practiceSite) {
+      lastError = writeBlockedNote;
+      writeStatus = lastError!;
+      status = lastError!;
+      notifyListeners();
+      return;
+    }
+    if (!allowPracticeSave) {
+      lastError = 'Turn on Allow saving on the Tracksheet in Settings.';
+      writeStatus = lastError!;
+      status = lastError!;
+      notifyListeners();
+      return;
+    }
+    final payload = [
+      for (final voucher in vouchers)
+        if (voucher.voucherNumber.trim().isNotEmpty) voucher.toJson(),
+    ];
+    if (payload.isEmpty) {
+      lastError = claimsOnly
+          ? 'No claim bills to write.'
+          : 'No vouchers to write.';
+      writeStatus = lastError!;
+      status = lastError!;
+      notifyListeners();
+      return;
+    }
+    writing = true;
+    writtenFor = runId ?? lastHistoryRunId ?? 'latest';
+    writingVoucherKeys
+      ..clear()
+      ..addAll({
+        for (final voucher in vouchers)
+          if (voucher.voucherNumber.trim().isNotEmpty) voucherWriteKey(voucher),
+      });
+    _pendingVoucherKeys
+      ..clear()
+      ..addAll(writingVoucherKeys);
+    lastError = null;
+    writeStatus = claimsOnly
+        ? 'Writing ${payload.length} claim bill(s) to Tally Vouchers…'
+        : 'Writing ${payload.length} voucher(s) to Tally Vouchers…';
+    status = writeStatus;
+    notifyListeners();
+    _bridge.send({
+      'cmd': 'tracksheet.write_vouchers',
+      'website': website.trim(),
+      'allow_practice_save': true,
+      'claims_only': claimsOnly,
+      'vouchers': payload,
     });
   }
 
@@ -1365,35 +1481,67 @@ class CompareController extends ChangeNotifier {
         final failed = event['failed'];
         final failedCount = failed is List ? failed.length : 0;
         final updated = event['updated'] ?? 0;
-        final vouchersUpdated = event['vouchers_updated'] ?? 0;
-        final vouchersFailed = event['vouchers_failed'];
-        final vouchersFailedCount =
-            vouchersFailed is List ? vouchersFailed.length : 0;
-        final voucherBit = vouchersUpdated == 0 && vouchersFailedCount == 0
-            ? ''
-            : vouchersFailedCount == 0
-                ? ' Tally Vouchers: $vouchersUpdated.'
-                : ' Tally Vouchers: $vouchersUpdated ok, $vouchersFailedCount failed.';
-        if (failedCount == 0 && vouchersFailedCount == 0) {
+        if (failedCount == 0) {
           lastError = null;
-          writeStatus =
-              'Wrote $updated job card row(s) on the Tracksheet.$voucherBit';
+          writeStatus = 'Wrote $updated job card row(s) on the Tracksheet.';
           status = writeStatus;
         } else {
           var detail = '';
           if (failed is List && failed.isNotEmpty && failed.first is Map) {
             final first = failed.first as Map;
             detail = '${first['job_card'] ?? ''} ${first['error'] ?? ''}'.trim();
-          } else if (vouchersFailed is List &&
-              vouchersFailed.isNotEmpty &&
-              vouchersFailed.first is Map) {
-            final first = vouchersFailed.first as Map;
+          }
+          lastError =
+              'Wrote $updated. $failedCount job card(s) failed. $detail'.trim();
+          writeStatus = lastError!;
+          status = writeStatus;
+        }
+        break;
+      case 'tracksheet.vouchers_written':
+        writing = false;
+        writingVoucherKeys.clear();
+        final updated = event['updated'] ?? 0;
+        final failed = event['failed'];
+        final failedCount = failed is List ? failed.length : 0;
+        final failedKeys = <String>{};
+        if (failed is List) {
+          for (final item in failed) {
+            if (item is! Map) {
+              continue;
+            }
+            final number = (item['voucher_number'] ?? '').toString().trim();
+            final branch = (item['branch'] ?? '').toString().trim();
+            if (number.isNotEmpty) {
+              failedKeys.add('$number|$branch');
+            }
+          }
+        }
+        final keys =
+            writtenVouchersByRun.putIfAbsent(writtenFor, () => <String>{});
+        for (final key in _pendingVoucherKeys) {
+          if (!failedKeys.contains(key)) {
+            keys.add(key);
+          }
+        }
+        _pendingVoucherKeys.clear();
+        if (writtenFor.isNotEmpty &&
+            writtenFor != 'latest' &&
+            keys.isNotEmpty) {
+          // ignore: unawaited_futures
+          _store.saveWrittenVoucherKeys(writtenFor, Set<String>.from(keys));
+        if (failedCount == 0) {
+          lastError = null;
+          writeStatus = 'Wrote $updated $label to Tally Vouchers.';
+          status = writeStatus;
+        } else {
+          var detail = '';
+          if (failed is List && failed.isNotEmpty && failed.first is Map) {
+            final first = failed.first as Map;
             detail =
                 '${first['voucher_number'] ?? ''} ${first['error'] ?? ''}'.trim();
           }
           lastError =
-              'Wrote $updated. $failedCount job card(s) failed.$voucherBit $detail'
-                  .trim();
+              'Wrote $updated $label. $failedCount failed. $detail'.trim();
           writeStatus = lastError!;
           status = writeStatus;
         }
@@ -1546,6 +1694,8 @@ class CompareController extends ChangeNotifier {
         busy = false;
         final wasWriting = writing;
         writing = false;
+        writingVoucherKeys.clear();
+        _pendingVoucherKeys.clear();
         checkingConnection = false;
         if (loadingVoucherTypes) {
           loadingVoucherTypes = false;
@@ -1570,13 +1720,18 @@ class CompareController extends ChangeNotifier {
       lastHistoryRunId = await _store.saveHistory(view);
       if (writtenFor == 'latest' && lastHistoryRunId != null) {
         final pending = writtenByRun.remove('latest');
+        final pendingVouchers = writtenVouchersByRun.remove('latest');
         writtenFor = lastHistoryRunId!;
         if (pending != null && pending.isNotEmpty) {
           writtenByRun[writtenFor] = pending;
           await _store.saveWrittenKeys(writtenFor, pending);
         }
+        if (pendingVouchers != null && pendingVouchers.isNotEmpty) {
+          writtenVouchersByRun[writtenFor] = pendingVouchers;
+        }
       }
       final stamped = await _store.load();
+          await _store.saveWrittenVoucherKeys(writtenFor, pendingVouchers);
       if (stamped != null) {
         result = stamped;
       }

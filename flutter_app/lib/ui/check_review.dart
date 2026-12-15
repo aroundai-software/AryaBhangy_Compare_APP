@@ -1418,18 +1418,38 @@ class _Side extends StatelessWidget {
 
 /// Separate list for Claim Bill-Labour / Claim Bill-Parts (not Job Cards).
 class ClaimBillsPanel extends StatelessWidget {
-  const ClaimBillsPanel({super.key, required this.vouchers});
+  const ClaimBillsPanel({
+    super.key,
+    required this.vouchers,
+    this.canWrite = false,
+    this.writing = false,
+    this.claimWriteCount = 0,
+    this.isWriting,
+    this.isWritten,
+    this.onWriteClaims,
+    this.onWriteClaim,
+  });
 
   final List<VoucherRowView> vouchers;
+  /// Practice save allowed (not gated on a global in-flight write).
+  final bool canWrite;
+  /// True while any Tracksheet write is in flight — disables bulk only.
+  final bool writing;
+  final int claimWriteCount;
+  final bool Function(VoucherRowView row)? isWriting;
+  final bool Function(VoucherRowView row)? isWritten;
+  final VoidCallback? onWriteClaims;
+  final ValueChanged<VoucherRowView>? onWriteClaim;
 
   static const _columnWidths = {
     0: FlexColumnWidth(1.3),
     1: FlexColumnWidth(0.9),
     2: FlexColumnWidth(1.3),
-    3: FlexColumnWidth(1.6),
-    4: FlexColumnWidth(0.85),
-    5: FlexColumnWidth(0.85),
-    6: FlexColumnWidth(1.0),
+    3: FlexColumnWidth(1.5),
+    4: FlexColumnWidth(1.05),
+    5: FlexColumnWidth(1.05),
+    6: FlexColumnWidth(0.95),
+    7: FixedColumnWidth(88),
   };
 
   static const _headers = [
@@ -1437,9 +1457,10 @@ class ClaimBillsPanel extends StatelessWidget {
     'Date',
     'Voucher type',
     'Insurer',
-    'Labour',
-    'Spares',
+    'Labour (excl. GST)',
+    'Spares (excl. GST)',
     'Status',
+    'Action',
   ];
 
   static String _money(double value) {
@@ -1490,6 +1511,59 @@ class ClaimBillsPanel extends StatelessWidget {
     // Right-click Copy like other screens. Do not use fill: true here —
     // Table cells get unbounded height and SizedBox.expand would crash.
     return Copyable(copyText: value, child: padded);
+  }
+
+  static Widget _writeCell({
+    required bool writingRow,
+    required bool writtenRow,
+    required bool enabled,
+    required VoidCallback? onPressed,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: writingRow
+            ? const Text(
+                'Writing…',
+                style: TextStyle(
+                  color: tsMuted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              )
+            : writtenRow
+                ? const Text(
+                    'Written',
+                    style: TextStyle(
+                      color: tsGreen,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  )
+                : TextButton(
+                    onPressed: enabled ? onPressed : null,
+                    style: TextButton.styleFrom(
+                      foregroundColor: tsGreen,
+                      disabledForegroundColor: tsMuted,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text(
+                      'Write',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+      ),
+    );
   }
 
   @override
@@ -1565,6 +1639,23 @@ class ClaimBillsPanel extends StatelessWidget {
                                 children: [
                                   for (final value in _cells(claims[i]))
                                     _cell(value, header: false),
+                                  _writeCell(
+                                    writingRow:
+                                        isWriting?.call(claims[i]) ?? false,
+                                    writtenRow:
+                                        isWritten?.call(claims[i]) ?? false,
+                                    // Keep other rows' Write green while one
+                                    // row is in flight (avoids the table flash).
+                                    enabled: canWrite &&
+                                        claims[i]
+                                            .voucherNumber
+                                            .trim()
+                                            .isNotEmpty &&
+                                        onWriteClaim != null,
+                                    onPressed: onWriteClaim == null
+                                        ? null
+                                        : () => onWriteClaim!(claims[i]),
+                                  ),
                                 ],
                               ),
                           ],
@@ -1593,9 +1684,26 @@ class ClaimBillsPanel extends StatelessWidget {
                   fontSize: 12,
                 ),
               ),
+              const SizedBox(width: 12),
+              OutlinedButton.icon(
+                onPressed: canWrite &&
+                        !writing &&
+                        claimWriteCount > 0 &&
+                        onWriteClaims != null
+                    ? onWriteClaims
+                    : null,
+                style: glassLook(
+                  foreground: tsGreen,
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.save_outlined, size: 16),
+                label: Text('Write all claims ($claimWriteCount)'),
+              ),
               const Spacer(),
               Text(
-                'Labour ${_money(labourTotal)}   Spares ${_money(sparesTotal)}   Total ${_money(billTotal)}',
+                'Labour (excl. GST) ${_money(labourTotal)}   '
+                'Spares (excl. GST) ${_money(sparesTotal)}   '
+                'Total (incl. GST) ${_money(billTotal)}',
                 style: const TextStyle(
                   color: tsInk,
                   fontWeight: FontWeight.w700,

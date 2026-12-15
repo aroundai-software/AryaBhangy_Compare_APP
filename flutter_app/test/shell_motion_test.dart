@@ -80,4 +80,86 @@ void main() {
     expect(find.text('Tally port').hitTestable(), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('every tab and VAS reverse slide settles cleanly', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final controller = CompareController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(MaterialApp(home: AppShell(controller: controller)));
+    await tester.pump();
+
+    Future<void> settleSlide() async {
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+    }
+
+    // Compare → History → Settings → History → Compare
+    await tester.tap(_tab('History'));
+    await settleSlide();
+    expect(find.text('Compare history').hitTestable(), findsOneWidget);
+
+    await tester.tap(_tab('Settings'));
+    await settleSlide();
+    expect(find.text('Tally port').hitTestable(), findsOneWidget);
+
+    await tester.tap(_tab('History'));
+    await settleSlide();
+    expect(find.text('Compare history').hitTestable(), findsOneWidget);
+    expect(_slideOf(tester, 'Compare history').translation.dx, 0);
+
+    await tester.tap(_tab('Compare'));
+    await settleSlide();
+    expect(find.text('Run compare').hitTestable(), findsOneWidget);
+    expect(_slideOf(tester, 'Run compare').translation.dx, 0);
+
+    // Settings → VAS → back → Compare
+    await tester.tap(_tab('Settings'));
+    await settleSlide();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'VAS Ledger'));
+    await settleSlide();
+    const vasBlurb =
+        'This list is shared across all branches. A change here is saved everywhere.';
+    expect(find.text(vasBlurb).hitTestable(), findsOneWidget);
+
+    await tester.tap(find.widgetWithIcon(OutlinedButton, Icons.arrow_back).hitTestable());
+    await settleSlide();
+    expect(find.text('Tally port').hitTestable(), findsOneWidget);
+
+    await tester.tap(_tab('Compare'));
+    await settleSlide();
+    expect(find.text('Run compare').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('rapid tab taps still finish on the last chosen page', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final controller = CompareController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(MaterialApp(home: AppShell(controller: controller)));
+    await tester.pump();
+
+    await tester.tap(_tab('History'));
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(_tab('Settings'));
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(_tab('Compare'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    expect(find.text('Run compare').hitTestable(), findsOneWidget);
+    expect(find.text('Compare history').hitTestable(), findsNothing);
+    expect(find.text('Tally port').hitTestable(), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

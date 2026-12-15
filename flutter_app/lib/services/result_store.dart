@@ -41,7 +41,19 @@ class HistoryRunSummary {
 }
 
 class ResultStore {
+  ResultStore({String? rootPath}) : _rootPathOverride = rootPath;
+
+  /// When set (tests), store files under this folder instead of APPDATA.
+  final String? _rootPathOverride;
+
   Future<Directory> _rootDir() async {
+    if (_rootPathOverride != null && _rootPathOverride!.trim().isNotEmpty) {
+      final dir = Directory(_rootPathOverride!);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      return dir;
+    }
     final appData = Platform.environment['APPDATA'];
     final root = (appData == null || appData.isEmpty)
         ? Directory.systemTemp.path
@@ -94,10 +106,39 @@ class ResultStore {
     return File(p.join(root.path, 'written_keys.json'));
   }
 
+  Future<File> _writtenVouchersFile() async {
+    final root = await _rootDir();
+    return File(p.join(root.path, 'written_vouchers.json'));
+  }
+
   /// Job-card keys already written, kept per history run.
   Future<Map<String, Set<String>>> loadWrittenKeys() async {
+    return _loadKeyMap(await _writtenFile());
+  }
+
+  /// Tally voucher / claim keys (`number|branch`) already written, per run.
+  Future<Map<String, Set<String>>> loadWrittenVoucherKeys() async {
+    return _loadKeyMap(await _writtenVouchersFile());
+  }
+
+  Future<void> saveWrittenKeys(String runId, Set<String> keys) async {
+    await _saveKeyMap(await _writtenFile(), runId, keys);
+  }
+
+  Future<void> saveWrittenVoucherKeys(String runId, Set<String> keys) async {
+    await _saveKeyMap(await _writtenVouchersFile(), runId, keys);
+  }
+
+  Future<void> forgetWrittenKeys(String runId) async {
+    await _forgetKeyMap(await _writtenFile(), runId);
+  }
+
+  Future<void> forgetWrittenVoucherKeys(String runId) async {
+    await _forgetKeyMap(await _writtenVouchersFile(), runId);
+  }
+
+  Future<Map<String, Set<String>>> _loadKeyMap(File file) async {
     try {
-      final file = await _writtenFile();
       if (!await file.exists()) {
         return {};
       }
@@ -110,7 +151,10 @@ class ResultStore {
         if (value is! List) {
           return;
         }
-        final keys = value.map((item) => item.toString()).where((item) => item.isNotEmpty).toSet();
+        final keys = value
+            .map((item) => item.toString())
+            .where((item) => item.isNotEmpty)
+            .toSet();
         if (keys.isNotEmpty) {
           loaded[id.toString()] = keys;
         }
@@ -121,25 +165,28 @@ class ResultStore {
     }
   }
 
-  Future<void> saveWrittenKeys(String runId, Set<String> keys) async {
+  Future<void> _saveKeyMap(File file, String runId, Set<String> keys) async {
     if (runId.trim().isEmpty) {
       return;
     }
-    final all = await loadWrittenKeys();
+    final all = await _loadKeyMap(file);
     all[runId] = Set<String>.from(keys);
-    await _writeWrittenKeys(all);
+    await _writeKeyMap(file, all);
   }
 
-  Future<void> forgetWrittenKeys(String runId) async {
-    final all = await loadWrittenKeys();
+  Future<void> _forgetKeyMap(File file, String runId) async {
+    final all = await _loadKeyMap(file);
     if (all.remove(runId) == null) {
       return;
     }
-    await _writeWrittenKeys(all);
+    await _writeKeyMap(file, all);
   }
 
-  Future<void> _writeWrittenKeys(Map<String, Set<String>> all) async {
-    final file = await _writtenFile();
+  Future<void> _writeKeyMap(File file, Map<String, Set<String>> all) async {
+    final parent = file.parent;
+    if (!await parent.exists()) {
+      await parent.create(recursive: true);
+    }
     final payload = {
       for (final entry in all.entries) entry.key: entry.value.toList()..sort(),
     };
@@ -264,6 +311,7 @@ class ResultStore {
     }
     _forgetSummary(dir, id);
     await forgetWrittenKeys(id);
+    await forgetWrittenVoucherKeys(id);
   }
 
   Future<void> pruneHistory(int keep) async {

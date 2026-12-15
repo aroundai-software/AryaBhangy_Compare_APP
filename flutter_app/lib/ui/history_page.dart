@@ -717,20 +717,59 @@ class _HistoryPageState extends State<HistoryPage>
       },
       onExport: _exportDetail,
       canWrite: widget.controller.canWriteToPractice,
+      canWriteClaims: widget.controller.canSavePractice,
+      writing: widget.controller.writing,
       writeAllCount: _detail == null
           ? 0
           : widget.controller.writeAllCount(_detail!.rows, runId: _selectedId),
+      voucherWriteCount: _detail == null
+          ? 0
+          : widget.controller
+              .voucherWriteCount(_detail!.vouchers, runId: _selectedId),
+      claimWriteCount: _detail == null
+          ? 0
+          : widget.controller
+              .claimVoucherWriteCount(_detail!.vouchers, runId: _selectedId),
       isWritten: (row) => widget.controller.wasWritten(row, runId: _selectedId),
       writtenEarlier: (row) =>
           widget.controller.writtenEarlier(row, runId: _selectedId),
+      isVoucherWriting: widget.controller.isVoucherWriting,
+      isVoucherWritten: (row) =>
+          widget.controller.wasVoucherWritten(row, runId: _selectedId),
       writeNote: widget.controller.writeStatus.isNotEmpty
           ? widget.controller.writeStatus
           : widget.controller.writeBlockedNote,
+      writeNoteError: widget.controller.lastError != null &&
+          widget.controller.writeStatus == widget.controller.lastError,
       onWriteAll: () {
         final detail = _detail;
         if (detail != null) {
           widget.controller.writeAll(detail.rows, runId: _selectedId);
         }
+      },
+      onWriteVouchers: () {
+        final detail = _detail;
+        if (detail != null) {
+          widget.controller.writeVouchers(
+            vouchers: detail.vouchers,
+            runId: _selectedId,
+          );
+        }
+      },
+      onWriteClaims: () {
+        final detail = _detail;
+        if (detail != null) {
+          widget.controller.writeClaimVouchers(
+            vouchers: detail.vouchers,
+            runId: _selectedId,
+          );
+        }
+      },
+      onWriteClaim: (voucher) {
+        widget.controller.writeClaimVouchers(
+          vouchers: [voucher],
+          runId: _selectedId,
+        );
       },
       onWriteOne: (row) => widget.controller.writeOne(row, runId: _selectedId),
       onDelete: () {
@@ -1445,11 +1484,21 @@ class _DetailView extends StatefulWidget {
     required this.onSelectMark,
     required this.onExport,
     required this.canWrite,
+    required this.canWriteClaims,
+    required this.writing,
     required this.writeAllCount,
+    required this.voucherWriteCount,
+    required this.claimWriteCount,
     required this.isWritten,
     required this.writtenEarlier,
+    required this.isVoucherWriting,
+    required this.isVoucherWritten,
     required this.writeNote,
+    required this.writeNoteError,
     required this.onWriteAll,
+    required this.onWriteVouchers,
+    required this.onWriteClaims,
+    required this.onWriteClaim,
     required this.onWriteOne,
     required this.onDelete,
   });
@@ -1465,11 +1514,21 @@ class _DetailView extends StatefulWidget {
   final ValueChanged<String> onSelectMark;
   final VoidCallback onExport;
   final bool canWrite;
+  final bool canWriteClaims;
+  final bool writing;
   final int writeAllCount;
+  final int voucherWriteCount;
+  final int claimWriteCount;
   final bool Function(OutcomeRow row) isWritten;
   final bool Function(OutcomeRow row) writtenEarlier;
+  final bool Function(VoucherRowView row) isVoucherWriting;
+  final bool Function(VoucherRowView row) isVoucherWritten;
   final String writeNote;
+  final bool writeNoteError;
   final VoidCallback onWriteAll;
+  final VoidCallback onWriteVouchers;
+  final VoidCallback onWriteClaims;
+  final ValueChanged<VoucherRowView> onWriteClaim;
   final ValueChanged<OutcomeRow> onWriteOne;
   final VoidCallback onDelete;
 
@@ -1680,6 +1739,21 @@ class _DetailViewState extends State<_DetailView>
                   ),
                 ),
                 OutlinedButton.icon(
+                  onPressed: widget.canWrite && widget.voucherWriteCount > 0
+                      ? widget.onWriteVouchers
+                      : null,
+                  style: glassLook(
+                    foreground: tsGreen,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                  label: Text(
+                    widget.loading
+                        ? 'Write vouchers'
+                        : 'Write vouchers (${widget.voucherWriteCount})',
+                  ),
+                ),
+                OutlinedButton.icon(
                   onPressed: widget.detail == null ? null : widget.onExport,
                   style: glassLook(
                     foreground: tsGreen,
@@ -1701,7 +1775,18 @@ class _DetailViewState extends State<_DetailView>
                 widget.writeNote,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: tsMuted, fontSize: 12),
+                style: TextStyle(
+                  color: widget.writeNoteError
+                      ? tsRed
+                      : (widget.writeNote.startsWith('Wrote')
+                          ? tsGreen
+                          : tsMuted),
+                  fontSize: 12,
+                  fontWeight: widget.writeNote.startsWith('Wrote') ||
+                          widget.writeNoteError
+                      ? FontWeight.w600
+                      : FontWeight.w400,
+                ),
               ),
             ],
             const SizedBox(height: 10),
@@ -1777,7 +1862,16 @@ class _DetailViewState extends State<_DetailView>
     if (mark == statusClaimBills) {
       return RepaintBoundary(
         key: _boundaryFor(mark),
-        child: ClaimBillsPanel(vouchers: widget.detail!.vouchers),
+        child: ClaimBillsPanel(
+          vouchers: widget.detail!.vouchers,
+          canWrite: widget.canWriteClaims,
+          writing: widget.writing,
+          claimWriteCount: widget.claimWriteCount,
+          isWriting: widget.isVoucherWriting,
+          isWritten: widget.isVoucherWritten,
+          onWriteClaims: widget.onWriteClaims,
+          onWriteClaim: widget.onWriteClaim,
+        ),
       );
     }
     final markRows = _rowsFor(mark);

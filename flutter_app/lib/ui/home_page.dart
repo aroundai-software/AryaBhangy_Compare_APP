@@ -318,7 +318,7 @@ class _CompareAftermath extends StatelessWidget {
                       ),
                       const SizedBox(height: 18),
                       Text(
-                        'Write all saves Bill #, Labour, Spares, Total, and VAS for $statusAddedLabel, and for a Check manually card whose vehicle is off by a character or two. On the demo Tracksheet it also saves Bill Date and Tally Checked. No change is already the same, so it is left as it is.',
+                        'Write all saves Bill #, Labour, Spares, Total, and VAS on job cards for $statusAddedLabel, and for a Check manually card whose vehicle is off by a character or two. On the demo Tracksheet it also saves Bill Date and Tally Checked. No change job cards are left as they are.',
                         style: TextStyle(color: tsMuted, fontSize: 12, height: 1.35),
                       ),
                       if (controller.writeBlockedNote.isNotEmpty)

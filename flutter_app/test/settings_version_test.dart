@@ -1,3 +1,4 @@
+import 'package:aryabhangy_compare/app_version.dart';
 import 'package:aryabhangy_compare/state/compare_controller.dart';
 import 'package:aryabhangy_compare/ui/settings_page.dart';
 import 'package:flutter/material.dart';
@@ -9,9 +10,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: Scaffold(body: SettingsPage(controller: controller))),
     );
-    expect(find.text('Version 3.1.0'), findsOneWidget);
+    expect(find.text(appVersionLabel), findsOneWidget);
     expect(find.text('aroundai'), findsOneWidget);
-    final version = tester.widget<Text>(find.text('Version 3.1.0'));
+    final version = tester.widget<Text>(find.text(appVersionLabel));
     final mark = tester.widget<Text>(find.text('aroundai'));
     expect(version.style?.fontWeight, FontWeight.w700);
     expect(mark.style?.fontWeight, FontWeight.w400);

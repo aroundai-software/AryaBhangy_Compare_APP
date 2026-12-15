@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../app_version.dart';
 import '../state/compare_controller.dart';
 import 'theme.dart';
 
@@ -244,7 +245,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Text(
-                    'Version 3.1.0',
+                    appVersionLabel,
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
