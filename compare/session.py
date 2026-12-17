@@ -59,36 +59,67 @@ def merge_tracksheet_for_tally_jcs(track_records, tally_records, branch, fetch_b
     return merged
 
 
-def branch_guard(selected, company_name, branches):
-    """Stop when the open Tally company is not the branch selected on screen.
+def _linked_branch(company_name, company_branch_links):
+    """Tracksheet branch saved for this exact Tally company name."""
+    company = (company_name or "").strip()
+    links = company_branch_links or {}
+    if not company:
+        return ""
+    exact = str(links.get(company) or "").strip()
+    if exact:
+        return exact
+    folded = company.lower()
+    for key, value in links.items():
+        if str(key or "").strip().lower() == folded:
+            return str(value or "").strip()
+    return ""
+
+
+def branch_guard(selected, company_name, branches, company_branch_links=None):
+    """Stop when the open Tally company is not linked to the selected branch.
 
     Returns (message, branch). An empty message means the compare can continue,
-    and branch is the one named in the company.
+    and branch is the Tracksheet branch linked to the open company.
     """
-    found = company_branch(company_name, branches)
     chosen = (selected or "").strip() or ALL_BRANCHES
-    company = (company_name or "").strip() or "the open company"
-    if not found:
-        tally = company
-    elif chosen != ALL_BRANCHES and chosen.lower() != found.lower():
-        tally = found
-    else:
-        return "", found
-    return (
-        "Branch and Company opened in tally differ\n"
-        f"Tally : {tally}\n"
-        f"App : {chosen}\n"
-        "choose the correct company or branch"
-    ), ""
+    company = (company_name or "").strip()
+    if not company:
+        return (
+            "Tally company not linked\n"
+            "Tally : the open company\n"
+            f"App : {chosen}\n\n"
+            "Link this company to a Tracksheet branch in Settings."
+        ), ""
+    linked = _linked_branch(company, company_branch_links)
+    if not linked:
+        return (
+            "Tally company not linked\n"
+            f"Tally : {company}\n"
+            f"App : {chosen}\n\n"
+            "Link this company to a Tracksheet branch in Settings."
+        ), ""
+    if chosen != ALL_BRANCHES and chosen.lower() != linked.lower():
+        return (
+            "Branch and Company opened in tally differ\n"
+            f"Tally : {company}\n"
+            f"Linked branch : {linked}\n"
+            f"App : {chosen}\n\n"
+            "Choose the correct company or branch (or fix the link in Settings)."
+        ), ""
+    return "", linked
 
 
 def company_branch(company_name, branches):
-    """The tracksheet branch named in the open Tally company.
+    """Legacy name guess. Prefer Settings links via branch_guard / _linked_branch.
 
     Tally spells Angamaly with two L's. The Tracksheet spells it with one.
     """
     folded = (company_name or "").lower().replace("angamally", "angamaly")
-    matches = [name for name in branches if name and name.lower() in folded]
+    matches = [
+        name
+        for name in branches
+        if name and name != ALL_BRANCHES and name.lower() in folded
+    ]
     if not matches:
         return ""
     return max(matches, key=len)

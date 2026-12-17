@@ -37,8 +37,8 @@ from compare.report import summary_lines, write_report
 from compare.vas_ledgers import VasLedgerStore
 from compare.session import (
     ALL_BRANCHES,
+    _linked_branch,
     branch_guard,
-    company_branch,
     filter_records,
     merge_tracksheet_for_tally_jcs,
 )
@@ -91,6 +91,7 @@ class Worker:
         self._stop = threading.Event()
         self._busy = False
         self._allow_practice_save = False
+        self._company_branch_links = {}
         self._last_company = ""
         self._last_online = None
         self._last_result = None
@@ -168,9 +169,23 @@ class Worker:
             return
         self.emit({"event": "error", "message": "Unknown command: " + str(command)})
 
+    def _store_company_branch_links(self, message):
+        raw = message.get("company_branch_by_company")
+        if raw is None:
+            return
+        links = {}
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                company = str(key or "").strip()
+                branch = str(value or "").strip()
+                if company and branch and branch != ALL_BRANCHES:
+                    links[company] = branch
+        self._company_branch_links = links
+
     def _apply_settings(self, message):
         port = apply_tally_port(message.get("tally_port"))
         apply_website(message.get("website"))
+        self._store_company_branch_links(message)
         save_site = confirm_site()
         allow = bool(message.get("allow_practice_save")) and save_site
         self._allow_practice_save = allow
@@ -265,7 +280,11 @@ class Worker:
 
     def _branches(self):
         names = branch_names()
-        matched = company_branch(self._last_company, names) if self._last_company else ""
+        matched = ""
+        if self._last_company:
+            matched = _linked_branch(self._last_company, self._company_branch_links)
+            if matched and matched not in names:
+                matched = ""
         self.emit({"event": "branches.loaded", "names": names, "preferred": matched})
 
     def _voucher_types(self):
@@ -351,7 +370,10 @@ class Worker:
                     "Tally is online, but no company is loaded. Open a company in Tally first."
                 )
             listed = branch_names()
-            problem, found = branch_guard(branch, name, listed)
+            self._store_company_branch_links(message)
+            problem, found = branch_guard(
+                branch, name, listed, self._company_branch_links
+            )
             if problem:
                 raise RuntimeError(problem)
             used = found if branch == ALL_BRANCHES else branch

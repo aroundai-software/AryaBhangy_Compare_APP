@@ -12,6 +12,7 @@ class AppSettings {
     required this.website,
     required this.allowPracticeSave,
     this.voucherTypesByCompany = const <String, List<String>>{},
+    this.companyBranchByCompany = const <String, String>{},
   });
 
   final String tallyPort;
@@ -21,6 +22,9 @@ class AppSettings {
   /// Saved voucher types keyed by the exact Tally company name.
   /// A missing company means the user has not saved a choice yet.
   final Map<String, List<String>> voucherTypesByCompany;
+
+  /// Tracksheet branch linked to each exact Tally company name.
+  final Map<String, String> companyBranchByCompany;
 
   static const current = AppSettings(
     tallyPort: defaultTallyPort,
@@ -59,6 +63,7 @@ class SettingsStore {
         website: website,
         allowPracticeSave: raw['allowPracticeSave'] == true,
         voucherTypesByCompany: _voucherTypes(raw['voucherTypesByCompany']),
+        companyBranchByCompany: _companyBranches(raw['companyBranchByCompany']),
       );
     } catch (_) {
       return AppSettings.current;
@@ -73,6 +78,7 @@ class SettingsStore {
         'website': settings.website,
         'allowPracticeSave': settings.allowPracticeSave,
         'voucherTypesByCompany': settings.voucherTypesByCompany,
+        'companyBranchByCompany': settings.companyBranchByCompany,
       }),
       flush: true,
     );
@@ -100,3 +106,22 @@ Map<String, List<String>> _voucherTypes(Object? raw) {
   }
   return types;
 }
+
+Map<String, String> _companyBranches(Object? raw) {
+  if (raw is! Map) {
+    return const {};
+  }
+  final links = <String, String>{};
+  for (final entry in raw.entries) {
+    final company = entry.key.toString().trim();
+    final branch = entry.value.toString().trim();
+    if (company.isEmpty || branch.isEmpty || branch == allBranchesLabel) {
+      continue;
+    }
+    links[company] = branch;
+  }
+  return links;
+}
+
+/// Avoid importing compare_controller from the settings store.
+const allBranchesLabel = 'All branches';

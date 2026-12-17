@@ -1,7 +1,7 @@
-; Reconix 3.1.8
+; Reconix 3.2.0
 ; Build with installer\build_setup.ps1. The staged files are in dist\stage.
 
-#define AppVersion "3.1.8"
+#define AppVersion "3.2.0"
 #define AppName "Reconix"
 #define AppExe "aryabhangy_compare.exe"
 

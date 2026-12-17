@@ -1,4 +1,4 @@
 /// Keep in sync with pubspec.yaml `version:` (the part before `+`).
-const appVersionName = '3.1.8';
+const appVersionName = '3.2.0';
 
 const appVersionLabel = 'Version $appVersionName';

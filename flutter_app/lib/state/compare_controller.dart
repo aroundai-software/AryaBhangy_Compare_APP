@@ -47,57 +47,127 @@ String? latestToFor({
 
 bool _sameText(String left, String right) => left.trim() == right.trim();
 
-/// Tally spells this branch with two L's. The Tracksheet spells it with one.
-String _companyForBranchMatch(String companyName) {
-  return companyName.toLowerCase().replaceAll('angamally', 'angamaly');
-}
-
-/// The branch named in the open Tally company. The longer name wins.
-String companyBranch(String companyName, List<String> branches) {
-  final folded = _companyForBranchMatch(companyName);
-  String? matched;
-  for (final name in branches) {
-    if (name.isEmpty || name == allBranches) {
-      continue;
-    }
-    if (folded.contains(name.toLowerCase())) {
-      if (matched == null || name.length > matched.length) {
-        matched = name;
-      }
-    }
-  }
-  return matched ?? '';
-}
-
-/// Shown when the selected branch is not the company open in Tally.
+/// Shown when the selected branch is not linked to the open Tally company.
 class BranchCompanyMismatch {
-  const BranchCompanyMismatch({required this.tally, required this.app});
+  const BranchCompanyMismatch({
+    required this.tally,
+    required this.app,
+    this.linkedBranch = '',
+    this.unlinked = false,
+  });
 
   final String tally;
   final String app;
+  final String linkedBranch;
+  final bool unlinked;
 
   static const title = 'Branch and Company opened in tally differ';
+  static const unlinkedTitle = 'Tally company not linked';
 
-  String get body =>
-      'Tally : $tally\nApp : $app\n\nchoose the correct company or branch';
+  String get dialogTitle => unlinked ? unlinkedTitle : title;
+
+  String get body {
+    if (unlinked) {
+      return 'Tally : $tally\n'
+          'App : $app\n\n'
+          'Link this company to a Tracksheet branch in Settings.';
+    }
+    if (linkedBranch.isNotEmpty) {
+      return 'Tally : $tally\n'
+          'Linked branch : $linkedBranch\n'
+          'App : $app\n\n'
+          'Choose the correct company or branch (or fix the link in Settings).';
+    }
+    return 'Tally : $tally\nApp : $app\n\nchoose the correct company or branch';
+  }
+}
+
+/// Tracksheet branch saved for this exact Tally company name.
+String linkedBranchForCompany(
+  String companyName,
+  Map<String, String> companyBranchByCompany,
+) {
+  final company = companyName.trim();
+  if (company.isEmpty) {
+    return '';
+  }
+  final exact = (companyBranchByCompany[company] ?? '').trim();
+  if (exact.isNotEmpty) {
+    return exact;
+  }
+  for (final entry in companyBranchByCompany.entries) {
+    if (entry.key.trim().toLowerCase() == company.toLowerCase()) {
+      return entry.value.trim();
+    }
+  }
+  return '';
+}
+
+/// Other Tally companies already linked to [branch] (excludes [excludingCompany]).
+List<String> companiesLinkedToBranch(
+  String branch,
+  Map<String, String> companyBranchByCompany, {
+  String excludingCompany = '',
+}) {
+  final target = branch.trim().toLowerCase();
+  if (target.isEmpty) {
+    return const [];
+  }
+  final exclude = excludingCompany.trim().toLowerCase();
+  final names = <String>[
+    for (final entry in companyBranchByCompany.entries)
+      if (entry.value.trim().toLowerCase() == target &&
+          (exclude.isEmpty || entry.key.trim().toLowerCase() != exclude))
+        entry.key,
+  ];
+  names.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  return names;
+}
+
+/// Saved company→branch pairs, sorted by branch then company.
+List<MapEntry<String, String>> sortedCompanyBranchLinks(
+  Map<String, String> companyBranchByCompany,
+) {
+  final entries = [
+    for (final entry in companyBranchByCompany.entries)
+      if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
+        MapEntry(entry.key, entry.value.trim()),
+  ];
+  entries.sort((a, b) {
+    final byBranch = a.value.toLowerCase().compareTo(b.value.toLowerCase());
+    if (byBranch != 0) {
+      return byBranch;
+    }
+    return a.key.toLowerCase().compareTo(b.key.toLowerCase());
+  });
+  return entries;
 }
 
 /// Null when the compare can start.
 BranchCompanyMismatch? branchMismatch({
   required String selected,
   required String companyName,
-  required List<String> branches,
+  required Map<String, String> companyBranchByCompany,
 }) {
-  final found = companyBranch(companyName, branches);
   final chosen = selected.trim().isEmpty ? allBranches : selected.trim();
-  final company = companyName.trim().isEmpty
-      ? 'the open company'
-      : companyName.trim();
-  if (found.isEmpty) {
-    return BranchCompanyMismatch(tally: company, app: chosen);
+  final company = companyName.trim();
+  if (company.isEmpty) {
+    return BranchCompanyMismatch(
+      tally: 'the open company',
+      app: chosen,
+      unlinked: true,
+    );
   }
-  if (chosen != allBranches && chosen.toLowerCase() != found.toLowerCase()) {
-    return BranchCompanyMismatch(tally: found, app: chosen);
+  final linked = linkedBranchForCompany(company, companyBranchByCompany);
+  if (linked.isEmpty) {
+    return BranchCompanyMismatch(tally: company, app: chosen, unlinked: true);
+  }
+  if (chosen != allBranches && chosen.toLowerCase() != linked.toLowerCase()) {
+    return BranchCompanyMismatch(
+      tally: company,
+      app: chosen,
+      linkedBranch: linked,
+    );
   }
   return null;
 }
@@ -190,6 +260,7 @@ class CompareController extends ChangeNotifier {
   bool checkingConnection = false;
   String connectionNote = '';
   Map<String, List<String>> voucherTypesByCompany = {};
+  Map<String, String> companyBranchByCompany = {};
   List<String> availableVoucherTypes = const [];
   Map<String, String> voucherTypeAliases = {};
   String voucherTypesCompany = '';
@@ -293,6 +364,10 @@ class CompareController extends ChangeNotifier {
           entry.key: List<String>.from(entry.value),
       };
       hostedDemo = false;
+      companyBranchByCompany = {
+        for (final entry in settings.companyBranchByCompany.entries)
+          entry.key: entry.value,
+      };
       originalWritable = false;
       await _bridge.start();
       if (_settingsProblem() == null) {
@@ -397,6 +472,7 @@ class CompareController extends ChangeNotifier {
       'tally_port': tallyPort.trim(),
       'website': website.trim(),
       'allow_practice_save': allowPracticeSave && practiceSite,
+      'company_branch_by_company': Map<String, String>.from(companyBranchByCompany),
     });
   }
 
@@ -411,11 +487,70 @@ class CompareController extends ChangeNotifier {
             for (final entry in voucherTypesByCompany.entries)
               entry.key: List<String>.from(entry.value),
           },
+          companyBranchByCompany: Map<String, String>.from(companyBranchByCompany),
         ),
       );
     } catch (error) {
       debugPrint('Could not save settings: $error');
     }
+  }
+
+  /// Tracksheet branches that can be linked (excludes All branches).
+  List<String> get linkableBranches => [
+        for (final name in branches)
+          if (name.isNotEmpty && name != allBranches) name,
+      ];
+
+  String linkedBranchFor(String companyName) =>
+      linkedBranchForCompany(companyName, companyBranchByCompany);
+
+  List<String> companiesLinkedTo(String branch, {String excludingCompany = ''}) =>
+      companiesLinkedToBranch(
+        branch,
+        companyBranchByCompany,
+        excludingCompany: excludingCompany,
+      );
+
+  List<MapEntry<String, String>> get savedCompanyBranchLinks =>
+      sortedCompanyBranchLinks(companyBranchByCompany);
+
+  void saveCompanyBranchLink(String branch) {
+    final companyName = company.trim();
+    final chosen = branch.trim();
+    if (companyName.isEmpty || chosen.isEmpty || chosen == allBranches) {
+      return;
+    }
+    companyBranchByCompany[companyName] = chosen;
+    notifyListeners();
+    _persistSettings();
+    _sendSettings();
+    _preferCompanyBranch(companyName);
+  }
+
+  void clearCompanyBranchLink() => clearCompanyBranchLinkFor(company);
+
+  void clearCompanyBranchLinkFor(String companyName) {
+    final name = companyName.trim();
+    if (name.isEmpty) {
+      return;
+    }
+    var removed = companyBranchByCompany.remove(name) != null;
+    if (!removed) {
+      final keys = [
+        for (final key in companyBranchByCompany.keys)
+          if (key.trim().toLowerCase() == name.toLowerCase()) key,
+      ];
+      for (final key in keys) {
+        companyBranchByCompany.remove(key);
+        removed = true;
+      }
+    }
+    if (!removed) {
+      return;
+    }
+    notifyListeners();
+    _persistSettings();
+    _sendSettings();
   }
 
   void _acceptSaveSite(bool saveSite) {
@@ -733,7 +868,7 @@ class CompareController extends ChangeNotifier {
     final branch = _syncBranch();
     if (branch == null) {
       lastError =
-          'Choose the branch for this Tally company. Sync from last continues that branch only.';
+          'Choose the branch for this Tally company. Run from last continues that branch only.';
       status = lastError!;
       notifyListeners();
       return null;
@@ -748,7 +883,7 @@ class CompareController extends ChangeNotifier {
     final last = lastText == null ? null : DateTime.tryParse(lastText);
     if (last == null) {
       lastError =
-          'Run a compare with dates first for $branch. Sync from last continues the day after that.';
+          'Run a compare with dates first for $branch. Run from last continues the day after that.';
       status = lastError!;
       notifyListeners();
       return null;
@@ -1093,8 +1228,8 @@ class CompareController extends ChangeNotifier {
     if (selectedBranch != allBranches) {
       return selectedBranch;
     }
-    final matched = companyBranch(company, branches);
-    return matched.isEmpty ? null : matched;
+    final linked = linkedBranchFor(company);
+    return linked.isEmpty ? null : linked;
   }
 
   BranchCompanyMismatch? runCompare() {
@@ -1123,7 +1258,7 @@ class CompareController extends ChangeNotifier {
     final mismatch = branchMismatch(
       selected: selectedBranch,
       companyName: company,
-      branches: branches,
+      companyBranchByCompany: companyBranchByCompany,
     );
     if (mismatch != null) {
       return mismatch;
@@ -1144,6 +1279,7 @@ class CompareController extends ChangeNotifier {
       'to': _apiDate.format(toDate),
       'branch': selectedBranch,
       'voucher_types': List<String>.from(voucherTypesByCompany[company] ?? const []),
+      'company_branch_by_company': Map<String, String>.from(companyBranchByCompany),
     });
     return null;
   }
@@ -1157,6 +1293,22 @@ class CompareController extends ChangeNotifier {
     }
     if (voucherTypesByCompany[company]!.isEmpty) {
       return 'Tick at least one voucher type for $company in Settings and save before comparing.';
+    }
+    return '';
+  }
+
+  /// Amber note on Compare when the open company has no branch link (or the wrong branch is selected).
+  String get companyBranchPrompt {
+    if (!tallyOnline || company.isEmpty) {
+      return '';
+    }
+    final linked = linkedBranchFor(company);
+    if (linked.isEmpty) {
+      return 'Link $company to a Tracksheet branch in Settings before comparing.';
+    }
+    if (selectedBranch != allBranches &&
+        selectedBranch.toLowerCase() != linked.toLowerCase()) {
+      return 'This company is linked to $linked. Select $linked (or All branches) before comparing.';
     }
     return '';
   }
@@ -1777,9 +1929,9 @@ class CompareController extends ChangeNotifier {
     if (companyName.isEmpty || selectedBranch != allBranches) {
       return;
     }
-    final matched = companyBranch(companyName, branches);
-    if (matched.isNotEmpty) {
-      selectedBranch = matched;
+    final linked = linkedBranchFor(companyName);
+    if (linked.isNotEmpty && branches.contains(linked)) {
+      selectedBranch = linked;
     }
   }
 }

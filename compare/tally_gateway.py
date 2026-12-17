@@ -643,13 +643,36 @@ def hirise_vouchers(start, end, timeout=8, progress=None, voucher_types=None):
     if progress is not None:
         progress(start, 0)
     day_timeout = max(int(timeout or 8), 30)
-    return _hirise_by_day(
-        start, end, timeout=day_timeout, progress=progress, voucher_types=voucher_types
-    )
+    try:
+        return _hirise_by_day(
+            start, end, timeout=day_timeout, progress=progress, voucher_types=voucher_types
+        )
+    except _TallyDatesNotHonoured:
+        # Tally would not open one chosen day. Read whole months instead; every
+        # Tally mode accepts the 1st of a month, and the app keeps only the
+        # dates that were asked for.
+        return _hirise_by_span(
+            start, end, timeout=day_timeout, progress=progress, voucher_types=voucher_types
+        )
+
+
+class _TallyDatesNotHonoured(Exception):
+    """Tally answered a date request with vouchers from other dates."""
+
+
+_WRONG_DATES = (
+    "Tally did not return the dates that were asked for. In Tally, open the "
+    "company, check the period (Alt+F2) and that Tally is not in Educational "
+    "Mode, then run Compare again."
+)
 
 
 def _hirise_by_day(start, end, timeout, progress=None, voucher_types=None):
-    """Read each day only after Tally has answered for that day."""
+    """Read each day only after Tally has answered for that day.
+
+    A day that comes back with vouchers from another date is never accepted:
+    Tally ignored the day, so the whole read changes to month spans.
+    """
     records = []
     day = start
     number = 1
@@ -662,11 +685,65 @@ def _hirise_by_day(start, end, timeout, progress=None, voucher_types=None):
             if _tally_still_reading(error):
                 raise RuntimeError(_STILL_READING) from error
             raise
+        if any(record.on is not None and record.on != day for record in found):
+            raise _TallyDatesNotHonoured(day)
         for record in found:
             record.row_number = number
             records.append(record)
             number += 1
         day += timedelta(days=1)
+    if progress is not None:
+        progress(end, len(records))
+    return records
+
+
+def _first_of_next_month(day):
+    if day.month == 12:
+        return date(day.year + 1, 1, 1)
+    return date(day.year, day.month + 1, 1)
+
+
+def _hirise_by_span(start, end, timeout, progress=None, voucher_types=None):
+    """Read from the 1st of the first month to the 1st after the last month.
+
+    Those two dates are always accepted by Tally, even where it refuses other
+    single days. Only vouchers dated start..end are kept.
+    """
+    span_from = date(start.year, start.month, 1)
+    span_to = _first_of_next_month(end)
+    if progress is not None:
+        progress(start, 0)
+    try:
+        found = hirise_between(
+            span_from,
+            span_to,
+            timeout=max(int(timeout or 8), 120),
+            voucher_types=voucher_types,
+        )
+    except Exception as error:
+        if _tally_still_reading(error):
+            raise RuntimeError(_STILL_READING) from error
+        raise
+    if any(record.on is not None and not (span_from <= record.on <= span_to) for record in found):
+        raise RuntimeError(_WRONG_DATES)
+    # Tally keeps the period it was given. A period that lost its end date, or
+    # that does not cover the span, means part of the span was never read.
+    try:
+        shown_from, shown_to = current_period(timeout=timeout)
+    except RuntimeError as error:
+        raise RuntimeError(_WRONG_DATES) from error
+    except Exception as error:
+        if _tally_still_reading(error):
+            raise RuntimeError(_STILL_READING) from error
+        raise
+    if shown_from > span_from or shown_to < span_to:
+        raise RuntimeError(_WRONG_DATES)
+    records = []
+    for record in found:
+        if record.on is not None and not (start <= record.on <= end):
+            continue
+        record.row_number = len(records) + 1
+        records.append(record)
     if progress is not None:
         progress(end, len(records))
     return records

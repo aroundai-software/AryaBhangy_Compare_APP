@@ -66,6 +66,7 @@ class WorkerProtocolTests(unittest.TestCase):
         fake = FakeIO(['{"cmd":"branches.load"}', '{"cmd":"shutdown"}'])
         worker = Worker(stdin=fake.stdin, stdout=fake.stdout)
         worker._last_company = "Arya Bhangy Motors, Aluva - (2025-2026)"
+        worker._company_branch_links = {"Arya Bhangy Motors, Aluva - (2025-2026)": "Aluva"}
         with mock.patch.object(worker, "_watch_tally", lambda: None):
             with mock.patch("compare.worker.branch_names", return_value=["Aluva", "Angamaly"]):
                 worker.run()
@@ -77,7 +78,7 @@ class WorkerProtocolTests(unittest.TestCase):
     def test_compare_run_emits_result(self):
         fake = FakeIO(
             [
-                '{"cmd":"compare.run","from":"2026-11-16","to":"2026-11-16","branch":"Aluva","voucher_types":["Hirise Invoice Service","SERVICE BILL -GST"]}',
+                '{"cmd":"compare.run","from":"2026-11-16","to":"2026-11-16","branch":"Aluva","voucher_types":["Hirise Invoice Service","SERVICE BILL -GST"],"company_branch_by_company":{"Arya Bhangy Motors, Aluva - (2025-2026)":"Aluva"}}',
                 '{"cmd":"shutdown"}',
             ]
         )

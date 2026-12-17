@@ -30,7 +30,7 @@ pdfmetrics.registerFontFamily(
     boldItalic="TimesNewRoman-Bold",
 )
 
-OUT = Path(__file__).resolve().parent / "Reconix_User_Guide_3.1.8.pdf"
+OUT = Path(__file__).resolve().parent / "Reconix_User_Guide_3.2.0.pdf"
 
 PAGE_W, PAGE_H = A4
 LEFT = 20 * mm
@@ -281,10 +281,10 @@ def reason_table():
 def story():
     flow = [
         P("Reconix — user guide", "title"),
-        P("Version 3.1.8", "version"),
+        P("Version 3.2.0", "version"),
         P(
             "Reconix compares Tally bills with the Tracksheet and can write matching figures when saving "
-            "is allowed. Install with <b>Reconix-Setup-3.1.8.exe</b>. Do these steps in order the first time. "
+            "is allowed. Install with <b>Reconix-Setup-3.2.0.exe</b>. Do these steps in order the first time. "
             "After that, Tally’s ODBC setting stays. Each day: open Tally, check Settings if needed, then compare."
         ),
         P("1. Turn on Tally’s ODBC connection", "heading"),
@@ -326,6 +326,12 @@ def story():
                 "<b>Website.</b> Type the demo address for practice, or the original Tracksheet address for live work.",
                 "Click <b>Check connection</b>. Tally should show online, with the company name that is open. "
                 "The website should answer, and saving should turn on when the site allows it.",
+                "<b>Tracksheet branch.</b> With that company still open in Tally, choose the matching "
+                "Tracksheet branch (Aluva, Paravur, Bigwing Aluva, and so on) and click <b>Save link</b>. "
+                "Confirm the question. If that branch is already linked to another company, a warning "
+                "appears; click <b>Link anyway</b> only if you mean it. "
+                "Do this once for each company. Compare uses this link, not the company name spelling. "
+                "Linked companies are listed under <b>Saved links</b>; click the red x to remove one.",
                 "Turn on <b>Allow saving on the Tracksheet</b>. Write stays off until this switch is on. "
                 "Saving fills Bill #, Labour, Spares, Total, and VAS. On the demo it also fills Bill Date and "
                 "Tally Checked.",
@@ -443,24 +449,24 @@ def story():
             "Open <b>History</b> to reopen a past compare for the same company and dates, export Excel, "
             "or delete a run. Delete removes the saved compare from this PC only. The Tracksheet is not changed."
         ),
-        P("9. Sync from last", "heading"),
+        P("9. Run from last", "heading"),
         P(
             "The first compare for a branch is always manual: you choose From and To, then <b>Run compare</b>."
         ),
         P(
-            "After that compare is saved, <b>Sync from last</b> continues the same company and the same branch. "
+            "After that compare is saved, <b>Run from last</b> continues the same company and the same branch. "
             "It sets From to the day after the last saved To date, and To to today, then runs the compare. "
             "The range still must stay within 31 days."
         ),
         P(
-            "Example: the last saved Angamally compare ended on 31 Oct. Sync from last reads 1 Nov through today. "
+            "Example: the last saved Angamally compare ended on 31 Oct. Run from last reads 1 Nov through today. "
             "It only reads. Click <b>Write all</b>, or <b>Write</b> on one job card or claim, when you want "
             "those figures on the Tracksheet website."
         ),
         P("10. One Tally window", "heading"),
         P(
             "While the app is in use, keep one Tally window open, with the company loaded. Close any other "
-            "Tally window on this computer before <b>Check connection</b>, <b>Run compare</b>, or <b>Sync from last</b>."
+            "Tally window on this computer before <b>Check connection</b>, <b>Run compare</b>, or <b>Run from last</b>."
         ),
     ]
     return flow

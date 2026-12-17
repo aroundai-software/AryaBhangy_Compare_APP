@@ -632,6 +632,17 @@ class _FilterBar extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (controller.companyBranchPrompt.isNotEmpty) ...[
+            Text(
+              controller.companyBranchPrompt,
+              style: const TextStyle(
+                color: tsAmber,
+                height: 1.35,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           if (controller.voucherTypesPrompt.isNotEmpty) ...[
             Text(
               controller.voucherTypesPrompt,
@@ -691,6 +702,7 @@ class _FilterBar extends StatelessWidget {
           FilledButton.icon(
             onPressed: controller.busy ||
                     controller.starting ||
+                    controller.companyBranchPrompt.isNotEmpty ||
                     controller.voucherTypesPrompt.isNotEmpty
                 ? null
                 : () {
@@ -712,6 +724,7 @@ class _FilterBar extends StatelessWidget {
           OutlinedButton.icon(
             onPressed: controller.busy ||
                     controller.starting ||
+                    controller.companyBranchPrompt.isNotEmpty ||
                     controller.voucherTypesPrompt.isNotEmpty
                 ? null
                 : () async {
@@ -725,7 +738,7 @@ class _FilterBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
             ),
             icon: const Icon(Icons.sync, size: 18),
-            label: const Text('Sync from last'),
+            label: const Text('Run from last'),
           ),
         ],
           ),
@@ -742,7 +755,7 @@ Future<void> _showBranchCompanyMismatch(
   return showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text(BranchCompanyMismatch.title),
+      title: Text(mismatch.dialogTitle),
       content: Text(mismatch.body),
       actions: [
         FilledButton(

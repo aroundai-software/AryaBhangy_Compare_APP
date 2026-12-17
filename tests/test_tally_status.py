@@ -326,6 +326,81 @@ class TallyExportTests(unittest.TestCase):
         self.assertIn("still reading", str(caught.exception))
         self.assertEqual(calls, [date(2026, 10, 1), date(2026, 10, 2)])
 
+    @staticmethod
+    def _bill(day, number="B1"):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(on=day, bill=number, row_number=0)
+
+    def test_days_with_the_right_dates_are_read_one_by_one(self):
+        def one_day(day, timeout=8, voucher_types=None):
+            return [self._bill(day)]
+
+        with mock.patch("compare.tally_gateway.hirise_on_day", side_effect=one_day):
+            with mock.patch("compare.tally_gateway.hirise_between") as span:
+                rows = hirise_vouchers(date(2026, 10, 1), date(2026, 10, 3))
+        span.assert_not_called()
+        self.assertEqual([row.on for row in rows], [date(2026, 10, d) for d in (1, 2, 3)])
+        self.assertEqual([row.row_number for row in rows], [1, 2, 3])
+
+    def test_a_day_with_other_dates_changes_to_month_spans(self):
+        old = date(2025, 4, 1)
+
+        def one_day(day, timeout=8, voucher_types=None):
+            if day == date(2026, 10, 1):
+                return [self._bill(day)]
+            return [self._bill(old, "OLD")]
+
+        span_rows = [
+            self._bill(date(2026, 10, 1), "A"),
+            self._bill(date(2026, 10, 3), "B"),
+            self._bill(date(2026, 10, 10), "C"),
+            self._bill(date(2026, 10, 11), "D"),
+            self._bill(date(2026, 11, 1), "E"),
+        ]
+        with mock.patch("compare.tally_gateway.hirise_on_day", side_effect=one_day):
+            with mock.patch(
+                "compare.tally_gateway.hirise_between", return_value=span_rows
+            ) as span:
+                with mock.patch(
+                    "compare.tally_gateway.current_period",
+                    return_value=(date(2026, 10, 1), date(2026, 11, 1)),
+                ):
+                    rows = hirise_vouchers(date(2026, 10, 3), date(2026, 10, 10))
+        self.assertEqual(span.call_args.args[:2], (date(2026, 10, 1), date(2026, 11, 1)))
+        self.assertEqual([row.bill for row in rows], ["B", "C"])
+        self.assertEqual([row.row_number for row in rows], [1, 2])
+
+    def test_a_span_with_other_dates_is_refused(self):
+        def one_day(day, timeout=8, voucher_types=None):
+            return [self._bill(date(2025, 4, 1))]
+
+        with mock.patch("compare.tally_gateway.hirise_on_day", side_effect=one_day):
+            with mock.patch(
+                "compare.tally_gateway.hirise_between",
+                return_value=[self._bill(date(2025, 4, 1))],
+            ):
+                with self.assertRaises(RuntimeError) as caught:
+                    hirise_vouchers(date(2026, 10, 3), date(2026, 10, 10))
+        self.assertIn("did not return the dates", str(caught.exception))
+
+    def test_a_span_whose_period_lost_its_end_is_refused(self):
+        def one_day(day, timeout=8, voucher_types=None):
+            return [self._bill(date(2025, 4, 1))]
+
+        with mock.patch("compare.tally_gateway.hirise_on_day", side_effect=one_day):
+            with mock.patch(
+                "compare.tally_gateway.hirise_between",
+                return_value=[self._bill(date(2026, 10, 1))],
+            ):
+                with mock.patch(
+                    "compare.tally_gateway.current_period",
+                    side_effect=RuntimeError("Tally did not return the current period."),
+                ):
+                    with self.assertRaises(RuntimeError) as caught:
+                        hirise_vouchers(date(2026, 10, 3), date(2026, 10, 10))
+        self.assertIn("did not return the dates", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

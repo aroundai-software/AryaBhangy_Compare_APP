@@ -1417,7 +1417,7 @@ class _Side extends StatelessWidget {
 }
 
 /// Separate list for Claim Bill-Labour / Claim Bill-Parts (not Job Cards).
-class ClaimBillsPanel extends StatelessWidget {
+class ClaimBillsPanel extends StatefulWidget {
   const ClaimBillsPanel({
     super.key,
     required this.vouchers,
@@ -1441,6 +1441,13 @@ class ClaimBillsPanel extends StatelessWidget {
   final VoidCallback? onWriteClaims;
   final ValueChanged<VoucherRowView>? onWriteClaim;
 
+  @override
+  State<ClaimBillsPanel> createState() => _ClaimBillsPanelState();
+}
+
+class _ClaimBillsPanelState extends State<ClaimBillsPanel> {
+  final TextEditingController _search = TextEditingController();
+
   static const _columnWidths = {
     0: FlexColumnWidth(1.3),
     1: FlexColumnWidth(0.9),
@@ -1462,6 +1469,12 @@ class ClaimBillsPanel extends StatelessWidget {
     'Status',
     'Action',
   ];
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   static String _money(double value) {
     if (value == 0) {
@@ -1488,6 +1501,23 @@ class ClaimBillsPanel extends StatelessWidget {
         row.spares.isEmpty ? '—' : row.spares,
         row.status.isEmpty ? '—' : row.status,
       ];
+
+  static bool _matches(VoucherRowView row, String query) {
+    final hay = [
+      row.voucherNumber,
+      row.when,
+      row.voucherType,
+      row.customer,
+      row.labour,
+      row.spares,
+      row.total,
+      row.status,
+      row.jobCard,
+      row.registration,
+      row.branch,
+    ].join(' ').toLowerCase();
+    return hay.contains(query);
+  }
 
   static Widget _cell(
     String value, {
@@ -1568,7 +1598,14 @@ class ClaimBillsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final claims = claimBillRows(vouchers);
+    final allClaims = claimBillRows(widget.vouchers);
+    final query = _search.text.trim().toLowerCase();
+    final claims = query.isEmpty
+        ? allClaims
+        : [
+            for (final row in allClaims)
+              if (_matches(row, query)) row,
+          ];
     var labourTotal = 0.0;
     var sparesTotal = 0.0;
     var billTotal = 0.0;
@@ -1577,7 +1614,7 @@ class ClaimBillsPanel extends StatelessWidget {
       sparesTotal += parseMoneyDisplay(row.spares);
       billTotal += parseMoneyDisplay(row.total);
     }
-    if (claims.isEmpty) {
+    if (allClaims.isEmpty) {
       return const Center(
         child: Text(
           'No claim bills in this compare.',
@@ -1585,9 +1622,61 @@ class ClaimBillsPanel extends StatelessWidget {
         ),
       );
     }
+    final countLabel = query.isEmpty
+        ? '${claims.length} claim bill${claims.length == 1 ? '' : 's'}'
+        : '${claims.length} of ${allClaims.length} claim bills';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: SizedBox(
+            height: 36,
+            child: TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              style: const TextStyle(fontSize: 12, color: tsInk),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: tsWhite,
+                hintText: 'Search voucher, insurer, type, status…',
+                hintStyle: const TextStyle(fontSize: 12, color: tsMuted),
+                prefixIcon: const Icon(Icons.search, size: 16, color: tsMuted),
+                prefixIconConstraints: const BoxConstraints(
+                  minWidth: 32,
+                  minHeight: 32,
+                ),
+                suffixIcon: query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear',
+                        icon: const Icon(Icons.close, size: 16, color: tsMuted),
+                        onPressed: () {
+                          _search.clear();
+                          setState(() {});
+                        },
+                      ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 8,
+                ),
+                border: const OutlineInputBorder(
+                  borderSide: BorderSide(color: tsLine),
+                  borderRadius: BorderRadius.all(Radius.circular(6)),
+                ),
+                enabledBorder: const OutlineInputBorder(
+                  borderSide: BorderSide(color: tsLine),
+                  borderRadius: BorderRadius.all(Radius.circular(6)),
+                ),
+                focusedBorder: const OutlineInputBorder(
+                  borderSide: BorderSide(color: tsGreen),
+                  borderRadius: BorderRadius.all(Radius.circular(6)),
+                ),
+              ),
+            ),
+          ),
+        ),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -1621,46 +1710,56 @@ class ClaimBillsPanel extends StatelessWidget {
                       ],
                     ),
                     Expanded(
-                      child: SingleChildScrollView(
-                        child: Table(
-                          border: const TableBorder(
-                            horizontalInside: BorderSide(color: tsLine),
-                            verticalInside: BorderSide(color: tsLine),
-                          ),
-                          columnWidths: _columnWidths,
-                          defaultVerticalAlignment:
-                              TableCellVerticalAlignment.middle,
-                          children: [
-                            for (var i = 0; i < claims.length; i++)
-                              TableRow(
-                                decoration: BoxDecoration(
-                                  color: i.isOdd ? tsBg : tsWhite,
+                      child: claims.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'No claim bills match this search.',
+                                style: TextStyle(color: tsMuted, fontSize: 14),
+                              ),
+                            )
+                          : SingleChildScrollView(
+                              child: Table(
+                                border: const TableBorder(
+                                  horizontalInside: BorderSide(color: tsLine),
+                                  verticalInside: BorderSide(color: tsLine),
                                 ),
+                                columnWidths: _columnWidths,
+                                defaultVerticalAlignment:
+                                    TableCellVerticalAlignment.middle,
                                 children: [
-                                  for (final value in _cells(claims[i]))
-                                    _cell(value, header: false),
-                                  _writeCell(
-                                    writingRow:
-                                        isWriting?.call(claims[i]) ?? false,
-                                    writtenRow:
-                                        isWritten?.call(claims[i]) ?? false,
-                                    // Keep other rows' Write green while one
-                                    // row is in flight (avoids the table flash).
-                                    enabled: canWrite &&
-                                        claims[i]
-                                            .voucherNumber
-                                            .trim()
-                                            .isNotEmpty &&
-                                        onWriteClaim != null,
-                                    onPressed: onWriteClaim == null
-                                        ? null
-                                        : () => onWriteClaim!(claims[i]),
-                                  ),
+                                  for (var i = 0; i < claims.length; i++)
+                                    TableRow(
+                                      decoration: BoxDecoration(
+                                        color: i.isOdd ? tsBg : tsWhite,
+                                      ),
+                                      children: [
+                                        for (final value in _cells(claims[i]))
+                                          _cell(value, header: false),
+                                        _writeCell(
+                                          writingRow: widget.isWriting
+                                                  ?.call(claims[i]) ??
+                                              false,
+                                          writtenRow: widget.isWritten
+                                                  ?.call(claims[i]) ??
+                                              false,
+                                          // Keep other rows' Write green while one
+                                          // row is in flight (avoids the table flash).
+                                          enabled: widget.canWrite &&
+                                              claims[i]
+                                                  .voucherNumber
+                                                  .trim()
+                                                  .isNotEmpty &&
+                                              widget.onWriteClaim != null,
+                                          onPressed: widget.onWriteClaim == null
+                                              ? null
+                                              : () => widget
+                                                  .onWriteClaim!(claims[i]),
+                                        ),
+                                      ],
+                                    ),
                                 ],
                               ),
-                          ],
-                        ),
-                      ),
+                            ),
                     ),
                   ],
                 ),
@@ -1677,7 +1776,7 @@ class ClaimBillsPanel extends StatelessWidget {
           child: Row(
             children: [
               Text(
-                '${claims.length} claim bill${claims.length == 1 ? '' : 's'}',
+                countLabel,
                 style: const TextStyle(
                   color: tsMuted,
                   fontWeight: FontWeight.w600,
@@ -1686,18 +1785,18 @@ class ClaimBillsPanel extends StatelessWidget {
               ),
               const SizedBox(width: 12),
               OutlinedButton.icon(
-                onPressed: canWrite &&
-                        !writing &&
-                        claimWriteCount > 0 &&
-                        onWriteClaims != null
-                    ? onWriteClaims
+                onPressed: widget.canWrite &&
+                        !widget.writing &&
+                        widget.claimWriteCount > 0 &&
+                        widget.onWriteClaims != null
+                    ? widget.onWriteClaims
                     : null,
                 style: glassLook(
                   foreground: tsGreen,
                   visualDensity: VisualDensity.compact,
                 ),
                 icon: const Icon(Icons.save_outlined, size: 16),
-                label: Text('Write all claims ($claimWriteCount)'),
+                label: Text('Write all claims (${widget.claimWriteCount})'),
               ),
               const Spacer(),
               Text(

@@ -51,60 +51,69 @@ def bill(**kwargs):
 
 
 class BranchGuardTests(unittest.TestCase):
-    branches = ["Aluva", "Bigwing Aluva", "Bigwing Angamaly", "Angamaly"]
+    branches = [
+        "Aluva",
+        "Angamaly",
+        "Kalady",
+        "Perumbavoor",
+        "Paravur",
+        "Varapuzha",
+        "Cherai",
+        "Bigwing Aluva",
+        "Bigwing Angamaly",
+    ]
+    aluva = "Arya Bhangy Motors, Aluva - (2026-2027)"
+    paravoor = "Arya Bhangy Motors, Paravoor Branch - (2026-27)"
+    bigwing = "HONDA BIGWING (2026-27)"
+    links = {
+        aluva: "Aluva",
+        paravoor: "Paravur",
+        bigwing: "Bigwing Aluva",
+        "Arya Bhangy Motors,Angamally Branch - (2026-2027)": "Angamaly",
+        "HONDA BIGWING-Angamaly (2026-2027)": "Bigwing Angamaly",
+    }
 
-    def test_the_same_branch_continues(self):
-        message, found = branch_guard(
-            "Aluva", "Arya Bhangy Motors, Aluva - (2025-2026)", self.branches
-        )
+    def test_the_same_linked_branch_continues(self):
+        message, found = branch_guard("Aluva", self.aluva, self.branches, self.links)
         self.assertEqual(message, "")
         self.assertEqual(found, "Aluva")
 
     def test_bigwing_open_and_aluva_selected_stops(self):
-        message, found = branch_guard(
-            "Aluva", "Arya Bhangy Motors, Bigwing Aluva - (2025-2026)", self.branches
-        )
-        self.assertIn("Bigwing Aluva", message)
-        self.assertIn("Aluva", message)
+        message, found = branch_guard("Aluva", self.bigwing, self.branches, self.links)
+        self.assertIn("Linked branch : Bigwing Aluva", message)
+        self.assertIn("App : Aluva", message)
         self.assertEqual(found, "")
 
-    def test_aluva_open_and_bigwing_selected_stops(self):
+    def test_paravoor_links_to_paravur(self):
         message, found = branch_guard(
-            "Bigwing Aluva", "Arya Bhangy Motors, Aluva - (2025-2026)", self.branches
+            "Paravur", self.paravoor, self.branches, self.links
         )
-        self.assertIn("choose the correct company or branch", message)
+        self.assertEqual(message, "")
+        self.assertEqual(found, "Paravur")
+        message, found = branch_guard("Aluva", self.paravoor, self.branches, self.links)
+        self.assertIn("Linked branch : Paravur", message)
         self.assertEqual(found, "")
 
-    def test_all_branches_uses_the_company_branch(self):
+    def test_all_branches_uses_the_linked_branch(self):
         message, found = branch_guard(
-            "All branches", "Arya Bhangy Motors, Aluva - (2025-2026)", self.branches
+            "All branches", self.aluva, self.branches, self.links
         )
         self.assertEqual(message, "")
         self.assertEqual(found, "Aluva")
 
-    def test_angamally_company_is_the_angamaly_branch(self):
-        company = "Arya Bhangy Motors,Angamally Branch - (2025-2026)"
-        message, found = branch_guard("Angamaly", company, self.branches)
-        self.assertEqual(message, "")
-        self.assertEqual(found, "Angamaly")
-        message, found = branch_guard("Aluva", company, self.branches)
-        self.assertIn("Tally : Angamaly", message)
-        self.assertIn("App : Aluva", message)
+    def test_all_branches_without_a_link_stops(self):
+        message, found = branch_guard(
+            "All branches", "DEEPA PAUL", self.branches, self.links
+        )
+        self.assertIn("Tally company not linked", message)
         self.assertEqual(found, "")
 
-    def test_bigwing_angamally_keeps_the_longer_branch(self):
-        company = "Arya Bhangy Motors, Bigwing Angamally - (2025-2026)"
-        message, found = branch_guard("Bigwing Angamaly", company, self.branches)
-        self.assertEqual(message, "")
-        self.assertEqual(found, "Bigwing Angamaly")
-        message, found = branch_guard("Angamaly", company, self.branches)
-        self.assertIn("Tally : Bigwing Angamaly", message)
-        self.assertEqual(found, "")
-
-    def test_a_company_with_no_branch_stops(self):
-        message, found = branch_guard("Aluva", "Some Other Company", self.branches)
+    def test_an_unlinked_company_stops(self):
+        message, found = branch_guard(
+            "Aluva", "Some Other Company", self.branches, self.links
+        )
         self.assertIn("Some Other Company", message)
-        self.assertIn("choose the correct company or branch", message)
+        self.assertIn("Link this company", message)
         self.assertEqual(found, "")
 
 

@@ -1,10 +1,10 @@
-# Build Reconix-Setup-3.1.8.exe
+# Build Reconix-Setup-3.2.0.exe
 # The installer carries the Windows app, the compare package, and Python.
 $ErrorActionPreference = "Stop"
 
 $installerDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $installerDir
-$version = "3.1.8"
+$version = "3.2.0"
 $pythonVersion = "3.12.10"
 $cache = Join-Path $installerDir "cache"
 $runtimeCache = Join-Path $cache "runtime"
